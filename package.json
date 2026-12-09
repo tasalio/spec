@@ -1,0 +1,13 @@
+{
+  "name": "@tasalio/spec",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The behaviour spec, fixtures and mock ingest every Tasalio SDK follows",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "tasalio-mock-ingest": "mock-ingest/server.mjs" },
+  "scripts": {
+    "test": "node bin/check.mjs && node mock-ingest/test.mjs",
+    "mock": "node mock-ingest/server.mjs"
+  }
+}

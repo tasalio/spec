@@ -1,0 +1,6 @@
+sentry:
+    dsn: '%env(SENTRY_DSN)%'
+    options:
+        release: 'compat-symfony@1.0.0'
+        environment: 'compat-test'
+        traces_sample_rate: 0

@@ -1,0 +1,589 @@
+# How every Tasalio SDK behaves
+
+Version 1.0.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+
+The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
+
+## 0. Reading this document
+
+**Words.** MUST, MUST NOT, SHOULD and MAY mean what RFC 2119 says. A SHOULD that an SDK skips is listed in its `tasalio-spec.json` with a reason.
+
+**Runtimes.** Every rule applies to all four runtimes unless it names some.
+
+| Runtime | Means | Examples |
+|---|---|---|
+| `browser` | One person, a persisted device, a page that can close at any moment | `@tasalio/browser`, the script tag |
+| `mobile` | One person, offline for long stretches, app updates over the air | `@tasalio/react-native` |
+| `server` | Many people in one process, each request or job its own unit of work | Node, PHP, Python, Ruby, Go, Rust |
+| `edge` | A server with no process lifetime: work ends when the response does | Cloudflare Workers, Vercel Edge, Deno Deploy, Supabase Edge Functions, AWS Lambda |
+
+`browser` and `mobile` are the **client** runtimes. `server` and `edge` are the **backend** runtimes. Section 6 is where the two families differ on purpose: never copy a client rule into a backend SDK for symmetry, or the reverse.
+
+**Fixed and flexible.** The table decides what an SDK may choose.
+
+| Fixed in every SDK | Each SDK's own choice |
+|---|---|
+| The bytes on the wire and the endpoints | Casing: `captureException`, `capture_exception`, `CaptureException` |
+| What each option means, its default and its `TASALIO_*` env name | Sync or async returns; errors as values where the language does that |
+| Event names, reserved `$` keys, drop reasons | How scope is kept: AsyncLocalStorage, contextvars, Fiber storage, `context.Context` |
+| The identity model | How integrations register: Laravel auto-discovery, Django settings, a Next.js config wrapper |
+| The outcome of every shared fixture | Extra convenience methods built only on the required ones |
+| Never break the host (section 21) | Skipped fixtures, each with a written reason |
+
+An SDK MAY add API. It MUST NOT change the meaning of an API this document names.
+
+**Versions.** This spec follows semver. A rule that changes what an SDK sends is a minor version at least. Each SDK declares the version it implements in `tasalio-spec.json` and in `context.$spec` on every event.
+
+---
+
+## 1. Configuration
+
+- Every SDK MUST accept the options below, with the same meaning and default. Names follow the language: camelCase in JavaScript, snake_case in Python, Ruby and Rust, exported struct fields in Go, camelCase array keys in PHP and snake_case keys in Laravel's `config/tasalio.php` and Symfony's `tasalio.yaml`.
+- Where the runtime has environment variables, each option with an env name MUST be readable from it. An option passed in code wins over the env var.
+- A duration MUST carry its unit in its name (`flushIntervalMs`, `flush_interval_ms`). A rate is a number from 0 to 1.
+- An unknown option MUST be logged once at warn level and ignored. A wrong type MUST be logged and replaced by the default. Neither may throw.
+
+| Option | Env | Default | Notes |
+|---|---|---|---|
+| `key` | `TASALIO_KEY` | none | Client runtimes take the project's public key, `tsl_pk_…`. Backend runtimes take its secret key, `tsl_sk_…`, which also sends logs and traces. Without one the SDK is inert (section 2) |
+| `host` | `TASALIO_HOST` | `https://in.tasalio.com` | Ingest address. Also the first-party proxy path, such as `/t` |
+| `enabled` | `TASALIO_ENABLED` | `true` | `false` makes the SDK inert without a word |
+| `debug` | `TASALIO_DEBUG` | `false` | Logs every drop, hold and response (section 20) |
+| `release` | `TASALIO_RELEASE` | detected | From the platform's env when unset (section 23) |
+| `environment` | `TASALIO_ENVIRONMENT` | `production`; `mobile` runtimes use `development` in debug builds (`__DEV__`, `kDebugMode`) | |
+| `service` | `TASALIO_SERVICE` | the app's name | `service.name` on logs and spans. Backend only |
+| `errors`, `events`, `logs`, `traces` | | `true` | Turn one product off. `replay` is an integration (section 12) |
+| `errorSampleRate` | | `1` | Random per occurrence |
+| `eventSampleRate` | | `1` | Deterministic per person (section 18) |
+| `tracesSampleRate` | `TASALIO_TRACES_SAMPLE_RATE` | `1` | Respects a parent's decision |
+| `flushAt` | | `20` client, `100` backend | Items that trigger a send |
+| `flushIntervalMs` | | `5000` | |
+| `maxQueueSize` | | `1000` | Section 16 |
+| `requestTimeoutMs` | | `10000` | One deadline per request, compression and body included |
+| `shutdownTimeoutMs` | | `2000` | The whole budget of `close()` |
+| `sendDefaultPii` | | `false` | Section 19 |
+| `redactedKeys` | | `[]` | Added to the built-in list, never replacing it |
+| `ignoreErrors` | | `[]` | Strings (substring) or patterns, matched against type and message |
+| `beforeSend`, `beforeTrack`, `beforeBreadcrumb`, `beforeSendLog`, `beforeSendSpan` | | none | Section 14 |
+| `integrations` | | `[]` | Section 13 |
+| `defaultIntegrations` | | `true` | `false` drops every default, and in JavaScript its code too |
+| `tracePropagationTargets` | | same origin | Hosts that receive `traceparent` and `baggage` (section 4.4) |
+| `logger` | | the runtime's own | Where the SDK writes its own messages |
+| `persistence` | | `localStorage+cookie` | Client only (section 17) |
+| `consent` | | `granted` | Client only. `pending` waits for `optIn()` |
+| `cookielessMode` | | `on_reject` | Client only. `always`, `on_reject` or `never` |
+| `sessionTimeoutMs`, `sessionMaxMs` | | `1800000`, `86400000` | Client only |
+
+---
+
+## 2. Starting up
+
+- `init(options)` MUST return a client and MUST NOT throw, whatever it is given.
+- A second `init` in a runtime with one global client MUST log a warning and return the first client. Languages where clients are always explicit (Go, Rust) MAY build as many as the caller asks for.
+- `init` MUST NOT wait on the network. Remote config (section 22) loads in the background.
+- With `enabled: false`, the client MUST be inert in silence: no storage, no spool, no network, nothing logged above debug.
+- With no key, or a key the SDK refuses (a secret `tsl_sk_` key in a client runtime), the client MUST log one error-level line naming the problem, then behave exactly as if disabled. A missing key is met first by a production boot, not by a developer, so it never takes the app down.
+- A backend given a public `tsl_pk_` key MUST still send errors and events, and MUST log once at warn level that logs and traces need the secret key, then keep them off.
+- Calls made before `init` MUST be no-ops that warn once. A browser snippet MAY queue them and replay them at `init`.
+- Process-wide handlers (uncaught errors, signals, exit) MUST be installed once and shared by every client in the process. The app MUST be able to turn signal and exit handling off and call `close()` itself.
+
+---
+
+## 3. Public API
+
+Every SDK MUST offer this surface. Casing follows the language; the meaning does not change.
+
+| Call | Does | Returns |
+|---|---|---|
+| `captureException(error, context?)` | Sends an error | its `event_id`, or empty when dropped |
+| `captureMessage(message, level?, context?)` | Sends a message as an error | its `event_id`, or empty |
+| `track(name, properties?, options?)` | Sends an event | nothing |
+| `identify(userId, set?, setOnce?)` | Links the device to a person and sets traits | nothing |
+| `setTraits(set?, setOnce?)`, `unsetTraits(keys)` | Changes the current person's traits | nothing |
+| `setUser(userId \| null)` | Sets the user on the current scope | nothing |
+| `reset()` | Logout in a client; clears the scope in a backend | nothing |
+| `setTag(key, value)`, `setTags(map)`, `setContext(name, map)` | Annotate errors on the current scope | nothing |
+| `register(map)`, `unregister(key)` | Properties added to every event | nothing |
+| `addBreadcrumb(crumb)` | Records a step for the next error | nothing |
+| `withScope(fn)` | Runs `fn` in a forked scope | what `fn` returns |
+| `checkIn(token, status, options?)`, `withHeartbeat(token, fn)` | Heartbeats (section 11) | `withHeartbeat` returns what `fn` returns |
+| `startSpan(name, fn, options?)` | A span around `fn` (section 10) | what `fn` returns |
+| `logger.<level>(message, attributes?)` | A log record (section 9) | nothing |
+| `flush(timeoutMs?)` | Sends what is queued and waits | `true` when all of it was accepted |
+| `close(timeoutMs?)` | Final flush, then stops for good | the same outcome on every call |
+
+Client SDKs add `optIn()`, `optOut()`, `getDeviceId()`, `getSessionId()` and `getReplayId()`. Backend SDKs add the scope boundary of their runtime (`enterScope()` in Node, a middleware everywhere) and `scopeFromRequest(request)`.
+
+- Every argument MUST be accepted untyped at the boundary and checked inside. A wrong argument is a logged no-op (section 21).
+- `close` is terminal and `flush` is reusable. `shutdown` MAY be an alias of `close`. Neither may be renamed to mean the other.
+- `withScope(fn)` MUST return `fn`'s value and MUST let `fn`'s exception through without capturing it.
+- `group()` MUST NOT be offered: the server has no group model. The customer an event belongs to is the reserved `$account` property (section 8).
+
+---
+
+## 4. Identity
+
+### 4.1 Two ids
+
+**`device_id` is the device and `user_id` is the person.** There is no third id.
+
+- `device_id` is minted by a client SDK, persisted, and **kept after login**: the device is still the device once someone signs in. A backend SDK never mints one device for the whole process. It adopts the id the caller propagates (section 4.4).
+- `user_id` is whatever the app calls its user. It is sent on every event once known.
+- An event or an `identify` carrying both records the link.
+
+The server resolves identity when it reads, and never rewrites a stored row. An event sent while anonymous keeps its empty user forever, and resolves to the person as soon as their device is linked. So an SDK MUST NOT backfill, replay or resend anything on `identify`.
+
+It follows that **an event with no `user_id` but a linked `device_id` resolves to that user**. Removing the user does not make events anonymous while the device stays. Section 6 turns this into rules.
+
+### 4.2 First link wins
+
+Once a device is linked to a user, a later `identify` with a different user is recorded but never wins: resolution takes the earliest link. The server only learns which link came first at read time, so the `202` does not report it. A client SDK MUST log a warning when it sees a second user on the same device. Last-wins would hand one person's whole pre-signup history to whoever logs in next on a shared browser.
+
+### 4.3 Valid ids
+
+- A user id is valid when, after trimming, it is a non-empty string of at most 255 bytes that is not in [`contracts/blocked-ids.json`](contracts/blocked-ids.json) (compared without case). These reach ingest when a client stringifies something that was not an id, and one would become a "user" every event is credited to.
+- The same check applies at every entry: `identify`, `setUser`, propagated headers and cookies, and per-call options.
+- An explicit id that fails MUST NOT be replaced by another person (the scope's user, say). An analytics call with one is refused with a warning and counted `invalid`. An error capture is still sent, with no identity at all.
+
+### 4.4 From the browser to the server
+
+The browser's identity follows its requests to the app's own server, so a server error, log or span belongs to the same visitor, session, replay and trace.
+
+- A client SDK MUST add `traceparent` and `baggage` to `fetch` and `XMLHttpRequest` requests whose host matches `tracePropagationTargets` (default: the page's own origin), and to no other host. Identity on a third-party host such as a payment or AI provider leaks the visitor's id to that company.
+- `baggage` MUST carry `tasalio.device_id` and `tasalio.session_id`, and MAY carry `tasalio.replay_id`. It MUST NOT carry the user id: the server resolves the person from the device.
+- A backend SDK MUST read `traceparent` and `baggage` from every incoming request in every framework adapter, with or without OpenTelemetry. It continues the trace and adopts the device and session for that unit of work.
+- A backend SDK MUST also send `traceparent`, and `baggage` with the same identity, on outgoing requests to its own `tracePropagationTargets` (default: none), so services in one app share a trace.
+- **Full page loads carry no headers.** A client SDK with cookie persistence MUST write two first-party cookies, and a backend SDK MUST read them when `baggage` is absent:
+
+| Cookie | Value |
+|---|---|
+| `tsl_did` | the device id |
+| `tsl_ses` | `<session_id>.<start_ms>.<last_activity_ms>`; a backend reads the part before the first dot |
+
+The names are fixed, so a server needs no configuration to find them. Two Tasalio projects on one site share the cookies, which is right: the device is the same device.
+
+### 4.5 Sessions
+
+`client` A session ends after `sessionTimeoutMs` (30 minutes) without activity or after `sessionMaxMs` (24 hours), whichever comes first. A new one starts at the next activity. The rotation MUST be shared across tabs, and a clock that jumps backwards MUST NOT keep a session alive.
+
+`mobile` A cold start of the app also starts a new session: a relaunch is a new visit. Coming back from the background keeps the session within `sessionTimeoutMs`.
+
+`backend` A backend SDK has no sessions of its own. It sends the session it adopted, or none.
+
+---
+
+## 5. Traits
+
+Three operations, as flat arguments, **never a builder**:
+
+| | |
+|---|---|
+| `set` | last write wins |
+| `setOnce` | first write wins: sign-up date, first referrer, original plan |
+| `unset` | removes the key |
+
+- `setOnce` guards against its own repetition, not against a later `set`. Calling `identify` on every page load with the same `setOnce` keeps the first value; an explicit `set` still overwrites it.
+- Reserved keys start with `$` ([`contracts/reserved-traits.json`](contracts/reserved-traits.json)). The bare spellings (`email`, `name`) MUST be accepted and normalised. An unknown `$` key MUST be refused as `reserved_key`, so the namespace stays free for later additions.
+- Values are flat scalars: string, number, boolean. `null` MUST be refused with a pointer to `unset`, because a stored null cannot be told from an absent key.
+- `identify` and traits MUST work with `events: false`. An errors-only app still needs to know who hit the error.
+- The SDK MUST send exactly what was passed. It MUST NOT cache traits and send a merged set: that makes every report impossible to reproduce from the call site.
+
+Fixtures: [`fixtures/traits.json`](fixtures/traits.json).
+
+---
+
+## 6. Scope and state
+
+### 6.1 What lives where
+
+| State | Client | Backend |
+|---|---|---|
+| user, device, session | the page or app, persisted | the active scope |
+| tags, error context, request, breadcrumbs | the page or app | the active scope |
+| registered properties (`register`) | the page or app, persisted | the active scope |
+| configured defaults (`release`, `service`) | the client | the client |
+| queues, holds, rate valves, dedupe window, sender | the client | the client |
+
+Tags and `setContext` annotate errors. `register` annotates events. Neither MUST leak into the other in either runtime: widening one into the other changes what a customer exports.
+
+### 6.2 Backend scopes
+
+- The active scope belongs to **one client and one unit of work** (a request, a job, a command, a task). The SDK MUST isolate it with the runtime's async context: AsyncLocalStorage in Node, contextvars in Python, Fiber storage in Ruby, `context.Context` in Go, task-locals in Rust, the request lifecycle in PHP. A runtime that cannot isolate overlapping work MUST say so in its README rather than claim it.
+- Two clients in one process MUST NOT see each other's scope, even when one runs inside the other's callback.
+- A **fresh** scope, at every request and job boundary, carries what was set for the whole process at startup (tags, context, registered properties set outside any unit of work), and never a user, device, session, request or breadcrumbs from whatever ran before.
+- Every unit of work MUST get a trace id at its start, from an incoming `traceparent` or newly made, **even when tracing is off or sampled out**. Errors and logs carry it, so a log line always leads to its error.
+- `setUser(null)` clears the explicit user only. The device stays, and section 4.1 means later events can still resolve to that user. It is not logout; use a fresh scope or `reset()`.
+- `reset()` clears the whole active scope, registered properties included, and re-applies configured defaults. It never restores a user, device or session from configuration, never flushes, and never clears queues, holds or the closed state.
+- A per-call identity (`track(name, props, { userId })`) applies to that call only. A missing one inherits the scope's; an invalid one is handled as in section 4.3.
+- Trace and identity MUST follow work into a queue. A job dispatched inside a request carries the request's `traceparent` and identity in the job's own metadata (Laravel Context, a Symfony Messenger stamp, Celery headers, Sidekiq job hash, ActiveJob serialisation), and the job's scope starts from them.
+
+### 6.3 Client identity
+
+- `reset()` is logout. It MUST mint a **new `device_id`**, always, with no options. It clears user, session, registered properties, tags, context and breadcrumbs, keeps the consent decision, and MAY start a best-effort flush. Records already queued keep the identity they were captured with.
+- `setUser(null)` is `reset()`.
+- The README MUST show `reset()` on logout prominently. Without it the next person's first seconds belong to the previous one.
+- A logout in one tab is a logout in every tab: the others adopt the new device instead of sending the old ids from memory.
+- `withScope(fn)` follows the backend rule for return values and exceptions, but the browser has no async isolation: the scope is restored when `fn` returns, and covers tags and context only, never identity or consent.
+
+Fixtures: [`fixtures/scenarios.json`](fixtures/scenarios.json), capabilities `server` and `browser`.
+
+---
+
+## 7. Errors
+
+### 7.1 Shape
+
+- `exceptions` is the cause chain, **thrown first**. `stack` inside one exception is **crash last**. These are opposite orders in one payload, and the chain order is the reverse of Sentry's. Fixtures: [`fixtures/stacks.json`](fixtures/stacks.json).
+- An exception group (Python's `ExceptionGroup`, JavaScript's `AggregateError`) is followed by the exceptions it holds, depth first, each with its own cause chain, within the same limit of exceptions per error. Sentry and PostHog both expand groups this way.
+- A frame is `{ file, line, col, function, in_app }`, plus `module` or `package` where the language has one, and `debug_id` (at most 64 bytes) when known. The server matches source maps by `debug_id` first, then by `release` and file path.
+- `col` on the wire is **0-based**. Engines report 1-based columns, so structured frames MUST be shifted.
+- Backend SDKs SHOULD send up to 5 lines of source before and after each in-app frame as `pre_context`, `context_line` and `post_context`, when the file is readable.
+- `in_app` is `false` for dependency code (`node_modules`, `vendor`, `site-packages`, gems, the Go module cache, `~/.cargo/registry`) and the runtime's own frames.
+- `mechanism` is `{ type, handled, synthetic }`.
+  - `type` is one of `limits.json` `errors.mechanisms`, or one of `uncaught` (a process-level handler outside JavaScript: Python's `sys.excepthook`, PHP's exception handler, Ruby's `at_exit`, Dart's `PlatformDispatcher.onError`, zones and isolates), `panic` (Go and Rust), `framework` (the framework's own error handler: Laravel, Symfony, Django, Rails, Express, Flutter's `FlutterError.onError`), `job` (a queue worker) and `logger` (`logger.exception` and its kin). The server stores an unknown type as `manual`.
+  - `handled` defaults to `true` on the server, so a crash MUST send `false`. A caller's `handled: false` MUST be honoured on every capture method, messages included.
+  - `synthetic` is `true` when the SDK made the exception up (a message, a non-Error rejection) and the stack is the SDK's.
+- Grouping is the server's job and ignores line and column so it survives minification. An SDK MUST NOT send a per-occurrence `fingerprint`. A caller MAY pass one explicitly.
+
+### 7.2 What an error carries
+
+- `trace_id` and `span_id` of the active span or unit of work, and `replay_id` while a replay is recording.
+- The scope's user, device, session, tags, context and breadcrumbs (at most `limits.json` `errors.maxBreadcrumbs`).
+- The request (method, route template, path; headers and body only under section 19) in backend SDKs.
+- An exception's own context where the language has one: Laravel's `context()` method, Python's `__notes__`, Ruby's `full_message`, Go's wrapped errors as the chain.
+- `$route` (the route template, `/users/:id`) and `$account` when set (section 8).
+
+### 7.3 Known noise
+
+Every SDK MUST drop known noise before sending, so it costs no request and no rate-limit token. The server keeps its own filter on top for anything an older SDK sends.
+
+- An error whose message contains a `denyMessageSubstrings` entry in [`contracts/inbound-filter.json`](contracts/inbound-filter.json).
+- `client` An error whose every frame is on a `nonAppFrameSchemes` scheme (a browser extension, injected script), and one matching `browserNoisePatterns`.
+- An error matching the caller's `ignoreErrors`, and, in framework adapters, what the framework itself is told not to report (Laravel's `dontReport`, Django's `Http404`, Rails' `rescue_responses`, Symfony's `HttpException` below 500).
+- Each drop is counted `event_processor`.
+
+Never emit one of those strings for an error you want kept. Sentry reports a non-Error rejection as `Non-Error promise rejection captured`, which is on the list, so a naive port deletes useful rejections such as `Promise.reject({ code: 'PAYMENT_FAILED' })`. Tasalio SDKs say `Rejected with a non-Error value`.
+
+### 7.4 Duplicates and occurrences
+
+Two things look alike and MUST NOT be conflated:
+
+- **One failure seen twice**: a framework handler and a global handler both see the same thrown object. Report it once, keyed by the object itself.
+- **The same error again**, in another request, job or person. That is an occurrence. Occurrence counts and affected-user counts are built from them, and the server cannot recover one that was never sent.
+
+An SDK MAY suppress rapid repeats of one error shape, only in a **fixed** window (a repeat must not extend it, or a steady fault is hidden forever), only within one actor (a backend SDK keys the shape by the scope's user and device), and every suppressed repeat is counted `deduplicated`.
+
+---
+
+## 8. Events
+
+- Event names come from the caller and MUST NOT be rewritten, trimmed or re-cased.
+- Names starting with `$` are reserved for the SDKs ([`contracts/reserved-events.json`](contracts/reserved-events.json) lists the page events the server filters by path). A caller's `$` event MUST be refused with a warning and counted `invalid`. The SDKs send these:
+
+| Event | Sent by | Section |
+|---|---|---|
+| `$pageview`, `$engagement`, `$pageleave`, `$web_vital`, `$autocapture` | browser | api.md §5.6 |
+| `$outbound_click`, `$download` | browser, when `/v1/config` asks | api.md §5.6 |
+| `$rageclick`, `$deadclick` | browser | this section |
+| `$screen` | mobile | this section |
+| `$app_open`, `$app_background` | mobile | this section |
+
+- `$rageclick`: three clicks within one second within 30 pixels on one element. `$deadclick`: a click on an interactive element with no DOM change, navigation or request within 1 second. Both carry the element's selector and text (masked as replay masks it).
+- Reserved properties every SDK MAY set: `$route` (the route template; the server groups pages, vitals and errors by it), `$account` (the customer or organisation the person acted for), `$lib`, `$lib_version`, `$spec`. Context keys the server lifts into columns are in [`contracts/context-map.json`](contracts/context-map.json); send those spellings.
+- An event MUST respect `limits.json` `batch`: at most `maxPropertiesPerEvent` properties after context is merged, strings at most `maxStringBytes`, nesting at most `maxNestingDepth`.
+- Typed events: an SDK MAY generate typed `track` overloads from the project's tracking plan. The wire stays the same.
+
+---
+
+## 9. Logs
+
+- Logs are sent to `/v1/logs` as OTLP/JSON log records, without needing the OpenTelemetry SDK.
+- Each SDK MUST hook the language's standard logger with one line of setup: a Monolog handler and Laravel log channel (PHP), a `logging.Handler` (Python), a `Logger` and `BroadcastLogger` target (Ruby), an `slog.Handler` (Go), a `tracing` layer (Rust), and `pino` and `winston` transports plus the built-in `logger` (JavaScript).
+- A record carries:
+  - `body`, `severityText`, `severityNumber` (OTel's mapping: trace 1, debug 5, info 9, warn 13, error 17, fatal 21), `timeUnixNano`
+  - `traceId` and `spanId` of the unit of work (section 6.2), so every log links to its request
+  - resource `service.name`, `service.version` (the release), `deployment.environment.name`, `telemetry.sdk.name`, `telemetry.sdk.version`
+  - attributes `user.id`, `session.id`, `device.id` when known, and the caller's own attributes
+- A log at error level or above that carries an exception (`logger.exception` in Python, `Log::error($e)` in Laravel, `logger.error(err)` in pino) MUST also be captured as an error with mechanism `logger`, once.
+- Log records MUST be scrubbed by section 19 before queueing. `beforeSendLog` MAY drop or change them.
+- `console` capture is opt-in in JavaScript (`captureConsole: ['error']`). Apps built by agents log with `console.log`, so the install guide offers it.
+
+---
+
+## 10. Traces
+
+### 10.1 Our own small tracer
+
+Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OTLP/JSON spans to `/v1/traces`.
+
+- One span per incoming request: kind `SERVER`, name `<method> <route template>`, attributes `http.request.method`, `http.route`, `url.path`, `http.response.status_code`, `server.address`.
+- One span per outgoing HTTP request through the runtime's standard client (and the common libraries named in each SDK's step): kind `CLIENT`, name `<method>`, attributes `http.request.method`, `url.full` (query removed), `server.address`, `http.response.status_code`.
+- One span per job or task: kind `CONSUMER`, name the job's class or task name, attributes `messaging.system` (`laravel`, `symfony_messenger`, `celery`, `sidekiq`, `active_job`, `bullmq`), `messaging.destination.name` (the queue).
+- Database spans where the framework publishes query events without extra packages: Laravel, Doctrine, ActiveRecord (ActiveSupport notifications), Django: kind `CLIENT`, `db.system.name`, `db.query.text` with literals masked, `db.operation.name`.
+- `startSpan(name, fn)` for the caller's own spans.
+- At most 1,000 spans per trace in one process; the rest are dropped and counted. A trace's spans are sent when its root ends, and a long job or CLI command flushes finished spans every `flushIntervalMs`.
+- Span status is `ERROR` for 5xx responses and thrown exceptions; 4xx on a `SERVER` span is not an error.
+
+### 10.2 Sampling
+
+- `tracesSampleRate` decides at the root, by `trace_id` (section 18). A unit of work with an incoming `traceparent` MUST follow its sampled flag.
+- A sampled-out trace still has its trace id (section 6.2): errors and logs link to it, the spans are not sent.
+- A root sampled at a rate below 1 SHOULD write the rate into `tracestate` as OpenTelemetry's threshold, `ot=th:<hex>`, so the server can weight the traffic it did not see.
+- `client` A client SDK makes no spans of its own in 1.0. It decides the sampled flag for the `traceparent` it propagates with the same rate and keeps it for the page view.
+
+### 10.3 OpenTelemetry
+
+- An app that already runs OpenTelemetry MUST keep working as-is: the SDK detects a registered tracer provider and adds Tasalio's span processor (identity attributes) and exporter to it instead of starting its own tracer.
+- Database and library instrumentation beyond section 10.1 comes from the official OTel instrumentations, offered as an optional one-call setup in Node (`@tasalio/node/otel`) and Python (`tasalio[otel]`). Next.js builds on `@vercel/otel`.
+- Spans from either path carry `user.id`, `session.id`, `device.id`, `service.*` and `deployment.environment.name`.
+
+---
+
+## 11. Heartbeats
+
+- `checkIn(token, 'start' | 'ok' | 'fail' | exitCode, { runId? })` calls `/v1/check-ins/<token>` as api.md §18.2 describes. A start and its finish share `?rid=`.
+- `withHeartbeat(token, fn)` sends `start`, runs `fn`, then sends `ok`, or `fail` with the error's message as the body when `fn` throws, and throws it on. It returns what `fn` returns.
+- A ping MUST NOT throw into the job, and MUST NOT make it wait on the network. An SDK with a background sender queues pings in the order they were made and sends each once, without retry, so a late `start` never lands after its finish; `flush` and `close` cover queued pings. An SDK with no background sender sends in-line, never longer than `requestTimeoutMs`. A failed ping is logged.
+- The token is a secret. A client SDK MUST NOT offer heartbeats.
+- Each framework scheduler SHOULD get a one-line hook: Laravel's scheduler (on by default for scheduled tasks with a token), Symfony Scheduler, Celery beat, Solid Queue recurring tasks, sidekiq-cron, node-cron and `cron`, Vercel cron, Go's `robfig/cron`.
+
+---
+
+## 12. Replay
+
+`browser` Replay follows api.md §19.2. The rules a client MUST keep:
+
+- The replay code loads lazily, only when the integration is installed and a session will be recorded.
+- Two ways to start: record a sample of sessions from the first page view, or keep the last 60 seconds in memory and send it when an error is captured or a trigger event is tracked.
+- Nothing is sent for a recording under 5 seconds, for a cookieless session, without consent, or after opt-out.
+- **Masking happens in the browser.** Every input is masked and a password input can never be unmasked. The classes `tsl-mask` (mask text), `tsl-block` (record an empty box) and `tsl-unmask` work alongside the selectors from `/v1/config`.
+- URLs in a recording lose their query and hash.
+- A segment every 5 seconds or at 1 MiB, a full snapshot every 5 minutes, a pause after 5 minutes without input. Stop rather than slow the page: at 10,000 mutations in one batch, or 20 MiB unsent.
+- `403`, `409` and `429` from `/v1/replay` stop recording for the session.
+- The replay buffer survives a full page load in the same session, so the minute before an error is not lost to a navigation.
+
+---
+
+## 13. Integrations
+
+- An integration is a value with a `name` and a `setup(host)` that MAY return a teardown. The host gives it capture, track, breadcrumbs, the logger, the current scope, and the events `error`, `event`, `breadcrumb`, `consent` and `flush`.
+- Each SDK MUST list its default integrations per runtime in its README. Each MUST be switchable off on its own, and `defaultIntegrations: false` turns them all off.
+- Adding an integration twice by name MUST be a no-op with a debug log.
+- Setup MUST survive partial failure: a global that cannot be patched is skipped with a log, and what was patched before it keeps working.
+- Framework adapters (middleware, service providers, bundles, Railties) MUST work with one import and one line of config, and with the framework's own conventions: Laravel auto-discovery and `config/tasalio.php`, a Symfony bundle and Flex recipe, Django `INSTALLED_APPS` or `MIDDLEWARE`, a Rails initializer generator, a Next.js config wrapper and `instrumentation.ts`.
+
+---
+
+## 14. Hooks and processing order
+
+Every record goes through the same steps, in this order. Each drop is counted with the reason in brackets.
+
+1. Normalise: bounded copy, scrubbing (section 19) `[invalid]`
+2. Merge the scope
+3. Integration processors `[event_processor]`
+4. Known noise and `ignoreErrors` (section 7.3) `[event_processor]`
+5. The `before*` hook `[before_send]`
+6. Sample `[sample_rate]`
+7. Queue `[queue_overflow]`
+
+- A hook runs once, at capture. Its result MUST be normalised and serialised again before queueing, so a hook that returns a cycle, a BigInt or a live object costs only that record.
+- Returning `null` (or the language's nothing) drops the record. Returning something that is not a record is treated as `null` with a warning.
+- A hook that throws drops only that record, is logged, and MUST NOT recurse into the SDK.
+
+---
+
+## 15. Transport
+
+[`fixtures/responses.json`](fixtures/responses.json) is the whole state machine. The rules that lose data quietly when wrong:
+
+1. **Any `2xx` is an acceptance.** Ingest answers `202`, which means durably queued. A proxy may answer `200` or `204`; resending those duplicates data.
+2. **`503` means the batch was NOT stored.** Keep it and retry, with `Retry-After` as the floor of an exponential schedule with jitter.
+3. **`429` is never retried inline.** Hold the categories and let the queue drain later.
+4. **Never follow a redirect.** A `3xx` is a misconfiguration: stop sending, say so once, and keep what is queued. `fetch` follows by default and would resend the body and key to wherever `Location` points.
+5. **`401` and `403` stop sending.** That queue can never be delivered, so it is dropped and counted.
+6. **A permanent refusal is not a success.** A `400`, or a record rejected inside a `202`, is dropped (resending fails the same way), counted `invalid`, and makes that flush report failure.
+
+### 15.1 Holds
+
+- A hold starts from the categories the endpoint governs (`/v1/batch`: `event`, `identify`; `/v1/errors`: `error`). `X-RateLimit-Categories: <seconds>:<cat>;<cat>` MAY narrow that set and MUST NOT widen it. A throttled event batch never stalls an error report, so the next send is scheduled for the earliest category that is free.
+- The wait is the header's seconds when positive, else `Retry-After` (seconds or an HTTP date), else the local schedule.
+- A monthly cap (`monthly_cap_exceeded`, `monthly_error_cap_exceeded`) holds for the server's `Retry-After`, **never longer than six hours at a time**, and six hours when there is none. A customer who raises their cap mid-month starts sending again the same afternoon. Tell the developer once.
+
+### 15.2 Requests
+
+- `browser` Every request to ingest is CORS-simple: `Content-Type: text/plain`, the key as `?_k=`, no custom headers. Any other header or content type makes the browser send an `OPTIONS` preflight first: an extra round trip per send, and requests made while the page closes are more likely to be lost. A gzipped body says so with `?compression=gzip` instead of `Content-Encoding`.
+- `server` `mobile` `edge` Every other runtime sends the key as `X-Tasalio-Key` and SHOULD send `User-Agent: <$lib>/<$lib_version>`, e.g. `tasalio-python/1.2.0`, and `Content-Encoding: gzip` for a gzipped body. The SDK's name also rides in `context.$lib`.
+- Bodies over 1 KiB SHOULD be gzipped where the runtime can (`CompressionStream` in browsers).
+- Batches are split by count (`limits.json` `batch.maxItems`, `errors.maxItems`) and by bytes (`request.maxBodyBytes`). A `413` is halved down to a single record; a record that still does not fit is dropped as `invalid`.
+- One deadline per request covers compression, the request and reading the body. A body that never finishes is a timeout, and a timeout is a failure.
+- `client` On page hide, the SDK sends what it can with `sendBeacon` or `fetch` with `keepalive`, with the key as `?_k=`.
+- Attempts made while the browser reports itself offline MUST NOT use up the retry budget.
+- `client` `mobile` The body of `/v1/batch` and `/v1/errors` SHOULD carry `sent_at`, the ISO-8601 time the request was built by the device's clock. Ingest compares it with its own clock and shifts the records' timestamps by the difference before the timestamp window check, so a phone set an hour ahead is not refused. Records keep the timestamps they were captured with; only ingest corrects them.
+
+### 15.3 OTLP
+
+Requests to `/v1/logs` and `/v1/traces` carry the secret key in `X-Tasalio-Key`, never in the query string, and follow OTLP/HTTP: retry `429`, `502`, `503` and `504` with backoff and `Retry-After`; `400` and `403` are final; a `partial_success` is never retried.
+
+### 15.4 Idempotency
+
+`event_id` and `timestamp` are minted **once, at capture**, and reused on every retry. The events table de-duplicates on its whole sorting key, so a re-derived timestamp defeats it. Delivery is at least once.
+
+---
+
+## 16. Queue, shutdown and serverless
+
+### 16.1 The queue
+
+- `maxQueueSize` caps the queue. On overflow the oldest **events** go first, and errors are never dropped before events. Each drop is counted `queue_overflow`.
+- `client` The queue MUST persist (localStorage in browsers, disk on mobile), capped by `maxQueueSize` and by age (7 days, the server's timestamp window). Persisted records keep their `event_id` and `timestamp`.
+- `backend` The queue is in memory. A backend SDK MUST NOT write to disk unless the app asks for a spool.
+
+### 16.2 `flush` and `close`
+
+Both return a boolean (a promise of one in JavaScript) with **one meaning**: every record that was queued when the call started was accepted.
+
+| Situation | `flush()` | `close()` |
+|---|---|---|
+| Nothing queued | `true` | `true` |
+| All accepted | `true` | `true` |
+| A record rejected (`400`, or listed in a `202`'s `errors`) | `false` | `false` |
+| A record still pending, retrying or held | `false` | `false`, counted `send_error` |
+| Stopped after `401`, `403` or `3xx` | `false` | `false` |
+| Disabled or never configured | `true` | `true` |
+
+- A stopped client answers `false` even with nothing queued.
+- `flush` is reusable. `close` refuses new work at once, spends one total budget (`shutdownTimeoutMs`), releases what it holds once, and every later or concurrent `close` returns **the same outcome**.
+- A `false` is telemetry news, not an application failure. Never throw it.
+- A capture never waits on the network. An automatic flush started by a capture is bounded by `shutdownTimeoutMs`, not by one request timeout per queue.
+
+### 16.3 Processes
+
+- `server` A backend SDK MUST notice a fork (the process id changed) and start a new sender in the child with an empty queue: Celery prefork, gunicorn `--preload`, Puma and Sidekiq clusters, PHP's `pcntl_fork`. The parent keeps its own.
+- `server` Runtimes with a process per request (PHP-FPM) send after the response, through `fastcgi_finish_request` or the framework's terminate event, so the visitor never waits.
+- `server` On normal exit the SDK flushes within `shutdownTimeoutMs`. After a crash, it reports the error, flushes, then lets the process die as it would have.
+
+### 16.4 Serverless and edge
+
+- `edge` A capture registers its send with the platform's `waitUntil` (Workers, Vercel, Supabase's `EdgeRuntime.waitUntil`, Next.js `after`), so the response is not held.
+- `edge` `withTasalio(handler)` wraps a fetch-style handler: it opens a scope from the request, captures what the handler throws (and throws it on), sends the request span, and flushes in `waitUntil`.
+- `edge` On AWS Lambda and similar, the wrapper flushes before the handler returns, bounded by `shutdownTimeoutMs`.
+
+---
+
+## 17. Consent and storage
+
+`client`
+
+- `consent` is `granted`, `pending` or `denied`. `optIn()` and `optOut()` change it. The decision survives `reset()` and is shared across tabs.
+- While `pending` or `denied`, the SDK MUST NOT write cookies or storage and MUST NOT record replay. The one exception is the decision itself: `optIn()` and `optOut()` store it under `tsl_consent`, so it survives `reset()` and reaches other tabs. With `cookielessMode: 'always'` not even that is stored.
+- While `pending`, and while `denied` when `cookielessMode` is `on_reject`, events are sent **cookieless**: no `device_id`, no `session_id`. The server counts the visitor with a daily-rotating hash (api.md §5.6). With `cookielessMode: 'never'` nothing is sent until `optIn()`. With `always`, nothing is ever stored, consent or not.
+- Errors MAY be sent without identity in every state except `denied` with `cookielessMode: 'never'`.
+- The SDK SHOULD honour Global Privacy Control and Do Not Track when `respectDoNotTrack: true`, treating them as `denied`.
+- Storage keys start with `tsl_` and are listed in the README. `persistence` is `localStorage+cookie`, `cookie`, `localStorage` or `memory`. On mobile it is `storage` (the app's own storage, such as AsyncStorage) or `memory`, and there are no cookies. The identity cookies in section 4.4 are the only ones a backend reads.
+
+Fixtures: `fixtures/consent.json`.
+
+---
+
+## 18. Sampling
+
+- Deterministic sampling uses FNV-1a, 32-bit, over the UTF-8 bytes of the unit, divided by `0xFFFFFFFF`, as in [`fixtures/sampling.json`](fixtures/sampling.json). A record is kept when that number is below the rate.
+- The unit is `user_id`, else `device_id`, for events; the session for replay; the `trace_id` for traces. So one person is in or out of a funnel in every SDK they touch.
+- Errors are sampled at random per occurrence.
+- A sampled-out record is counted `sample_rate`.
+
+---
+
+## 19. Privacy
+
+- `sendDefaultPii: false` (the default) leaves out IP addresses, cookies, request and response bodies, and `Authorization`, `Cookie` and `Set-Cookie` headers. The server never stores a raw IP either way.
+- Values under a key matching the built-in list become `[Filtered]` before queueing; the key stays. A key is split into lowercase words at `_`, `-`, `.`, spaces and camelCase boundaries (`userToken` is `user token`), and it matches when the entry's words appear in it as a run. So `user_token` and `X-Api-Key` match, while `author`, `inside` and `cache_key` do not. The list: `password`, `passwd`, `pwd`, `secret`, `token`, `auth`, `authorization`, `api key`, `apikey`, `private key`, `jwt`, `bearer`, `session`, `session id`, `sessionid`, `sid`, `cookie`, `set cookie`, `csrf`, `xsrf`, `credential`, `credentials`, `card number`, `cvv`, `ssn`, `iban`. `redactedKeys` adds entries in the same form.
+- `client` Page URLs are cut to origin and path. The five `utm_*` parameters are read into properties first.
+- Breadcrumb and span URLs lose their query strings.
+- Content scrubbing (emails or card numbers inside free text) is left to the server's project settings.
+
+---
+
+## 20. Nothing fails silently
+
+Every drop, refusal and no-op MUST produce a warn-level log, a return value that shows it where there is one, and a count in the next client report. The server's answers are surfaced too: `traits_dropped`, `identify_ignored` and `errors` from `/v1/batch`; `suppressed` and `capped` from `/v1/errors`.
+
+- What the SDK drops before sending travels in `client_report.discarded`, one `{ reason, category, quantity }` per bucket. Reasons and categories are `limits.json` `reports`; the server ignores any other.
+- Counts MUST reach the server even when nothing else is sent: a report-only send within a minute of a drop, and one on page hide or `close`. A report is committed only when the request carrying it is accepted. An explicit `flush` with nothing queued still sends pending counts.
+- Logging is rate-limited and de-duplicated: once per cause per minute, so a render loop cannot flood a console. A logging failure MUST NOT recurse into the SDK.
+- With `debug: true` the SDK logs every drop, hold and response code at debug level.
+- The SDK writes through the app's own logger when given one (`logger` option, PSR-3, Python `logging`, Ruby `Logger`, Go `slog`, Rust `tracing`).
+- Each SDK SHOULD offer a test command or call (`tasalio:test` in Laravel and Symfony, `python -m tasalio test`, `rails tasalio:test`) that sends an error, an event, a log and a span, and prints what the server answered for each.
+
+---
+
+## 21. Never break the host
+
+An SDK failure is the SDK's problem. **Nothing an SDK does may throw into, reject into, crash, stall or change the behaviour of the app it is installed in**, whatever it is handed and whatever state the network, disk or runtime is in.
+
+- **Every public entry point is guarded**, including the small ones: construction, every method of the client and of anything it hands out (a scope, a span), the framework adapters and the helpers. The guard covers the first touch of an argument: reading `options.x` on `null`, or a typed parameter refusing an integer id, is the app's call failing on the SDK's line. Where a language checks types before the body runs, the public signature accepts anything.
+- **A wrong argument is a logged no-op.** `withScope(notCallable)` returns nothing and logs. The only thing that passes through is what the app itself threw.
+- **Hostile values are survived**: cycles, accessors and serialisers that throw, values with no JSON form, multi-megabyte strings, nesting deep enough to exhaust a stack. Normalising is bounded by depth and by total nodes.
+- **A wrapper is transparent.** A patched `fetch`, XHR, `console`, history method, error handler or framework hook calls the original with the original arguments, returns what it returned, and fails the way it would have failed. A middleware always hands on, and passes the app's own error, never the SDK's.
+- **No promise the SDK creates may reject unhandled**, including one derived from the caller's.
+- **Nothing blocks longer than asked.** A capture never waits on the network.
+- **Bundler plugins follow the same rule.** An upload from a bundler plugin that fails warns and lets the build finish; failing the build is opt-in (`strict`). Maps are deleted after upload only when the upload succeeded. Commands are the opposite case, whether a person or a CI step runs them (`login`, `doctor`, `sourcemaps upload`, `releases`, `deploys`): they fail with a sentence and a non-zero exit, and `--soft` makes a failed upload a warning.
+
+Fixtures: [`fixtures/hostile.json`](fixtures/hostile.json). Each SDK runs every case that applies with a host that treats any warning as fatal, and asserts that the call returned, nothing was thrown or rejected until the client closed, and the host function it stood in front of still did its job.
+
+---
+
+## 22. Remote config
+
+- A client SDK, and a backend SDK with a long-lived process, SHOULD read `GET /v1/config` once at start, in the background, cached for its `max-age`, and fall back to local options when it fails.
+- The server can turn things **down**: `enabled: false`, a product off in `services`, a lower sample rate. The SDK MUST obey. The server can fill an option the code left unset, and MUST NOT raise one the code set.
+- `min_sdk_version` maps a `$lib` to a version. An SDK whose own `$lib` is listed with a higher version than its own goes inert and warns once. This is the kill switch for a broken release.
+- Runtimes without a long-lived process (PHP-FPM, Lambda) MAY skip it and rely on `403` and `429`.
+
+Fixtures: `fixtures/config.json`.
+
+---
+
+## 23. Packaging and releases
+
+- **No third-party code.** A package depends only on the platform's standard library and on what it integrates with: its framework, the runtime's own types, OpenTelemetry for an OpenTelemetry integration. Nothing third-party is bundled into a build either. JSON, compression, stack parsing, web vitals and other utilities are written in the SDK. Build tools are not shipped and are pinned. The exceptions, where rewriting a whole library would cost more than it protects: session replay records with rrweb's recorder (`@rrweb/record`, pinned); Flutter uses the Flutter team's `path_provider` for the app's storage folder; Rust sends over the HTTP client the app already has (`reqwest` or `hyper`, chosen by feature) and compresses with `flate2`, the Rust project's own gzip crate.
+- **MIT**, with `LICENSE` and the licence field in the manifest.
+- **The manifest is the version authority.** The `$lib_version` the SDK sends is tested equal to it, and a release tag that disagrees fails the publish.
+- `$lib` is `tasalio-<language or package>`: `tasalio-browser`, `tasalio-node`, `tasalio-php`, `tasalio-python`, `tasalio-ruby`, `tasalio-go`, `tasalio-rust`, `tasalio-react-native`, `tasalio-flutter`. The server treats every `tasalio-*` name except `tasalio-browser`, `tasalio-react-native` and `tasalio-flutter` as a backend.
+- The release is detected when unset, in this order: `TASALIO_RELEASE`; then the hosting platform: `VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`, `HEROKU_SLUG_COMMIT`, `HEROKU_BUILD_COMMIT`, `SOURCE_VERSION`, Laravel Forge, Cloud and Vapor's own; then CI: the pull request's head commit on GitHub Actions pull requests and `GITHUB_SHA` otherwise, `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`, `CI_COMMIT_SHA`, `BITBUCKET_COMMIT`, `CIRCLE_SHA1`, `BUILD_SOURCEVERSION`, `CODEBUILD_RESOLVED_SOURCE_VERSION`, `AWS_COMMIT_ID`, `BUILDKITE_COMMIT`, `DRONE_COMMIT_SHA`, `SEMAPHORE_GIT_SHA`, `CIRRUS_CHANGE_IN_REPO`, `CM_COMMIT`, `GIT_CLONE_COMMIT_HASH`, `TRAVIS_PULL_REQUEST_SHA`, `COMMIT_REF`; then the generic `GIT_COMMIT` and `BUILD_VCS_NUMBER`; then `git rev-parse HEAD` at build time where the SDK has a build step. An empty value, or one equal to its own variable's name (an unexpanded template), is skipped. Never `FLY_IMAGE_REF`, which holds a slash the server refuses. The CLI uses the same order, so uploads and events agree.
+- A mobile app's release is `<bundle version>+<build number>` (`CFBundleShortVersionString+CFBundleVersion`, `versionName+versionCode`), the name the CLI's Xcode, Gradle and Expo hooks upload maps under. An over-the-air update (EAS Update) keeps the release and is told apart by its update id in the context; its frames still resolve, by debug id. Where the SDK cannot read the build number at run time, the app passes `release`.
+- A change to what is sent is a minor release at least, listed under "Behaviour" in the changelog. A removal comes only in a major, after one minor of deprecation warnings.
+- A prerelease publishes to a non-`latest` tag. Releases are published from CI with provenance where the registry supports it.
+- Published packages stand alone: nothing in them points at this repository.
+
+---
+
+## 24. Docs and install
+
+- Each SDK's README has: install, a one-file setup per framework, every option (generated from the options type), `reset()` on logout, `flush` and `close` for serverless, consent, and the default integrations.
+- An SDK that runs bundled JavaScript (browser, Node, React Native) reads the debug-id registries: `_tasalioDebugIds`, then `_sentryDebugIds` from builds stamped by Sentry's tools, then `_debugIds`, where Next.js 16's Turbopack registers its own. Each maps a stack trace taken where the id was registered to the id; a frame whose file matches that stack's file gets the id. Where the first registry has an entry for a file, the later ones are not read for it. React Native frames name the bundle as Hermes reports it (`address at index.android.bundle:1:9`), and match the same way.
+- Each framework adapter has an example app that CI builds and runs against the mock ingest.
+- The install guide the Tasalio agent reads (`get_install_guide`) is generated from the published packages, never typed by hand.
+- An SDK ships its agent guidance where its ecosystem looks: a Laravel Boost guideline in the PHP package, an `AGENTS.md` snippet in the README.
+
+---
+
+## 25. Conformance
+
+- Every SDK MUST run every fixture case whose capability it has, asserting only on what it sends, never on internal state.
+- Capabilities: `common` (every SDK), `server` (backend scopes, several clients), `browser` (page-owned identity; `mobile` runs these too), `consent`, `replay`, `otlp`, `heartbeats`, `config`.
+- Each SDK commits a `tasalio-spec.json` at its root ([schema](schema/tasalio-spec.schema.json)): the spec version it implements, its capabilities, and every skipped case with a reason. A typed language skips a hostile case whose input its types cannot hold, with the reason `type system`.
+- Each SDK vendors this repository's `contracts/` and `fixtures/` with `bin/sync <sdk-dir>`, and its CI runs `bin/sync --check` so a stale copy fails.
+- The contracts are generated from the Tasalio server, never typed by hand.
+- The mock ingest in [`mock-ingest/`](mock-ingest) plays responses and records requests for the e2e apps.
+- The Sentry SDK compatibility apps in [`sentry-compat/`](sentry-compat) run weekly against a local Tasalio.
+
+## 26. Done
+
+An SDK is complete for Tier 1 when:
+
+1. It is published under its `tasalio` name and the install guide lists it.
+2. It passes every fixture it has the capability for, and `skipped` holds only cases that do not apply.
+3. It covers errors (automatic and manual, with source maps or debug ids where code is minified), events, identity and traits, logs through the language's own logger, traces with its own tracer, and heartbeats. A browser SDK also covers web analytics, web vitals, replay and trace propagation.
+4. Every framework it lists works with one import and one line of config, proven by an e2e app.
+5. A fresh coding agent, given only the install guide, installs it and sees all four products arrive, with no human edits.

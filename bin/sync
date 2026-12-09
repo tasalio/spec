@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Vendors contracts/ and fixtures/ into an SDK checkout at <sdk>/spec/.
+#   bin/sync <sdk-dir>           copy
+#   bin/sync --check <sdk-dir>   exit 1 when the copy is stale; changes nothing
+set -euo pipefail
+check=0
+[ "${1:-}" = "--check" ] && { check=1; shift; }
+sdk="${1:?usage: bin/sync [--check] <sdk-dir>}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+version="$(node -p "require('$here/package.json').version")"
+[ -f "$sdk/tasalio-spec.json" ] || { echo "$sdk has no tasalio-spec.json" >&2; exit 2; }
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+cp -R "$here/contracts" "$here/fixtures" "$tmp/"
+echo "$version" > "$tmp/VERSION"
+
+if [ "$check" = 1 ]; then
+  if diff -r "$tmp" "$sdk/spec" >/dev/null 2>&1; then echo "spec $version is current in $sdk"; exit 0; fi
+  echo "stale spec copy in $sdk/spec (want $version); run: bin/sync $sdk" >&2
+  diff -rq "$tmp" "$sdk/spec" >&2 || true
+  exit 1
+fi
+mkdir -p "$sdk/spec"
+rsync -a --delete "$tmp/" "$sdk/spec/"
+echo "spec $version copied to $sdk/spec"

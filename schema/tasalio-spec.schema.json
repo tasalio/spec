@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tasalio-spec.json",
+  "description": "What one SDK implements of the Tasalio SDK spec. Committed at the SDK's root.",
+  "type": "object",
+  "required": ["spec", "lib", "runtimes", "capabilities", "skipped"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "spec": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The spec version implemented" },
+    "lib": { "type": "string", "pattern": "^tasalio-[a-z0-9-]+$", "description": "The $lib this SDK sends" },
+    "runtimes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["browser", "mobile", "server", "edge"] } },
+    "capabilities": { "type": "array", "uniqueItems": true, "items": { "enum": ["common", "server", "browser", "consent", "replay", "otlp", "heartbeats", "config"] } },
+    "skipped": {
+      "type": "object",
+      "description": "Fixture case name to the reason it does not apply",
+      "additionalProperties": { "type": "string", "minLength": 10 }
+    }
+  }
+}
