@@ -421,7 +421,7 @@ Every record goes through the same steps, in this order. Each drop is counted wi
 
 ### 15.2 Requests
 
-- Every request to ingest MUST carry the key as `Authorization: Bearer <key>`, the standard header proxies, logs and secret scanners already treat as a credential. `X-Tasalio-Key` is gone.
+- Every request to ingest MUST carry the key as `Authorization: Bearer <key>`, the standard header proxies, logs and secret scanners already treat as a credential.
 - `browser` The `Authorization` header makes the browser send an `OPTIONS` preflight; ingest answers it with `Access-Control-Max-Age`, so a page pays for it once. Only `sendBeacon` and the image pixel, which cannot set headers, send the key as `?_k=`, and only the publishable `tsl_pk_` key. A gzipped beacon says so with `?compression=gzip`.
 - `server` `mobile` `edge` SDKs SHOULD send `User-Agent: <$lib>/<$lib_version>`, e.g. `tasalio-python/1.2.0`, and `Content-Encoding: gzip` for a gzipped body. The SDK's name also rides in `context.$lib`.
 - Bodies over 1 KiB SHOULD be gzipped where the runtime can (`CompressionStream` in browsers).

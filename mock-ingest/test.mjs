@@ -11,8 +11,8 @@ try {
   assert.equal(r.status, 202);
   assert.deepEqual(await r.json(), { received: 2, rejected: 0, errors: [] });
 
-  for (const headers of [{}, { 'x-tasalio-key': 'tsl_pk_test' }]) {
-    r = await fetch(`${base}/v1/batch`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+  for (const authorization of [undefined, 'tsl_pk_test', 'Basic dXNlcg==']) {
+    r = await fetch(`${base}/v1/batch`, { method: 'POST', headers: { 'content-type': 'application/json', ...(authorization && { authorization }) }, body: '{}' });
     assert.equal(r.status, 401);
   }
   r = await fetch(`${base}/v1/batch?_k=tsl_sk_test`, { method: 'POST', body: '{}' });
@@ -37,8 +37,8 @@ try {
   assert.equal((await r.json()).stored, 1);
 
   const seen = await (await fetch(`${base}/__requests`)).json();
-  assert.deepEqual(seen.map((q) => q.path), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/errors', '/v1/config', '/v1/check-ins/tok/start', '/v1/sourcemaps']);
-  assert.deepEqual(seen[5].body, { errors: [{}] });
+  assert.deepEqual(seen.map((q) => q.path), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/errors', '/v1/config', '/v1/check-ins/tok/start', '/v1/sourcemaps']);
+  assert.deepEqual(seen[6].body, { errors: [{}] });
   console.log('mock ingest ok');
 } finally {
   server.kill();
