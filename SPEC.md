@@ -1,6 +1,6 @@
 # How every Tasalio SDK behaves
 
-Version 1.2.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+Version 1.3.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
 
 The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
 
@@ -256,7 +256,7 @@ Fixtures: [`fixtures/scenarios.json`](fixtures/scenarios.json), capabilities `se
 
 - `trace_id` and `span_id` of the active span or unit of work, and `replay_id` while a replay is recording.
 - The scope's user, device, session, tags, context and breadcrumbs (at most `limits.json` `errors.maxBreadcrumbs`).
-- The request (method, route template, path; headers and body only under section 19) in backend SDKs.
+- The request (method, route template, path, headers) in backend SDKs, as section 19 limits them. Never the body.
 - An exception's own context where the language has one: Laravel's `context()` method, Python's `__notes__`, Ruby's `full_message`, Go's wrapped errors as the chain.
 - `$route` (the route template, `/users/:id`) and `$account` when set (section 8).
 
@@ -324,8 +324,8 @@ An SDK MAY suppress rapid repeats of one error shape, only in a **fixed** window
 
 Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OTLP/JSON spans to `/v1/traces`.
 
-- One span per incoming request: kind `SERVER`, name `<method> <route template>`, attributes `http.request.method`, `http.route`, `url.path`, `http.response.status_code`, `server.address`.
-- One span per outgoing HTTP request through the runtime's standard client (and the common libraries named in each SDK's step): kind `CLIENT`, name `<method>`, attributes `http.request.method`, `url.full` (query removed), `server.address`, `http.response.status_code`.
+- One span per incoming request: kind `SERVER`, name `<method> <route template>`, attributes `http.request.method`, `http.route`, `url.path` (section 19), `http.response.status_code`, `server.address`.
+- One span per outgoing HTTP request through the runtime's standard client (and the common libraries named in each SDK's step): kind `CLIENT`, name `<method>`, attributes `http.request.method`, `url.full` (section 19), `server.address`, `http.response.status_code`.
 - One span per job or task: kind `CONSUMER`, name the job's class or task name, attributes `messaging.system` (`laravel`, `symfony_messenger`, `celery`, `sidekiq`, `active_job`, `bullmq`), `messaging.destination.name` (the queue).
 - Database spans where the framework publishes query events without extra packages: Laravel, Doctrine, ActiveRecord (ActiveSupport notifications), Django: kind `CLIENT`, `db.system.name`, `db.query.text` with literals masked, `db.operation.name`.
 - `startSpan(name, fn, { attributes })` for the caller's own spans. `tracesSampler` sees the attributes of a root span.
@@ -507,10 +507,12 @@ Fixtures: `fixtures/consent.json`.
 
 ## 19. Privacy
 
-- `sendDefaultPii: false` (the default) leaves out IP addresses, cookies, request and response bodies, and `Authorization`, `Cookie` and `Set-Cookie` headers. The server never stores a raw IP either way.
+- `sendDefaultPii: false` (the default) leaves out IP addresses, cookies, request and response bodies, and every request header outside the list below. The server never stores a raw IP either way.
 - Values under a key matching the built-in list become `[Filtered]` before queueing; the key stays. A key is split into lowercase words at `_`, `-`, `.`, spaces and camelCase boundaries (`userToken` is `user token`), and it matches when the entry's words appear in it as a run. So `user_token` and `X-Api-Key` match, while `author`, `inside` and `cache_key` do not. The list: `password`, `passwd`, `pwd`, `secret`, `token`, `auth`, `authorization`, `api key`, `apikey`, `private key`, `jwt`, `bearer`, `session`, `session id`, `sessionid`, `sid`, `cookie`, `set cookie`, `csrf`, `xsrf`, `credential`, `credentials`, `card number`, `cvv`, `ssn`, `iban`. `redactedKeys` adds entries in the same form.
 - `client` Page URLs are cut to origin and path. The five `utm_*` parameters are read into properties first.
-- Breadcrumb and span URLs lose their query strings.
+- `server` `edge` **Request headers.** With `sendDefaultPii: false`, an SDK that records an incoming request's headers MUST send only `accept`, `accept-language`, `content-length`, `content-type`, `host`, `referer` and `user-agent`, matched case-insensitively. Every other header is left out, name and value: an app's own secrets (`X-Api-Key`, `X-Tasalio-Key`, signature headers) and the visitor's IP (`X-Forwarded-For`, `CF-Connecting-IP`) have names no list can predict. `referer` is reduced like a span URL. With `sendDefaultPii: true` every header is sent, but a header whose lowercased name contains `auth`, `token`, `secret`, `password`, `passwd`, `pwd`, `key`, `jwt`, `bearer`, `sso`, `saml`, `csrf`, `xsrf`, `credential`, `session`, `sid`, `identity`, `signature` or `cookie`, or matches `redactedKeys`, has its value replaced by `[Filtered]`. Sentry's own default list, plus `signature` and `cookie`.
+- `server` `edge` **Request paths.** A request's `url.path` and the error's request path carry the route template when the framework knows it (`/users/{id}`), else the path reduced. The server-side counterpart of `$route`.
+- **Reduced paths and URLs.** A path loses its query and fragment, and each segment, read percent-decoded, becomes `*` when it is all digits, holds an `@`, or is 16 characters or longer and either holds a digit or is made only of hex digits and `-`. A URL loses its userinfo, query and fragment, and its path is reduced the same way. Span URLs (`url.full`), breadcrumb URLs and `referer` are reduced. [`fixtures/privacy.json`](fixtures/privacy.json) has the cases. Page URLs in client SDKs keep their path for product analytics.
 - Content scrubbing (emails or card numbers inside free text) is left to the server's project settings.
 
 ---

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+- A backend SDK sends only seven request headers by default (`accept`, `accept-language`, `content-length`, `content-type`, `host`, `referer`, `user-agent`). With `sendDefaultPii` it sends the rest, with any name holding a sensitive term filtered.
+- A request's `url.path` is its route template when known, else its path with ids and tokens reduced to `*`. Span and breadcrumb URLs lose their userinfo and are reduced the same way. `fixtures/privacy.json` has the cases.
+
 ## 1.2.0
 
 - Backend SDKs SHOULD offer `traceIds()`, `traceparent()` and `continueTrace(traceparent, fn)`, so a trace crosses a queue and log lines written to stdout link to it.
