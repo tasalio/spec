@@ -1,6 +1,6 @@
 # How every Tasalio SDK behaves
 
-Version 1.0.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+Version 1.1.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
 
 The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
 
@@ -56,6 +56,7 @@ An SDK MAY add API. It MUST NOT change the meaning of an API this document names
 | `errorSampleRate` | | `1` | Random per occurrence |
 | `eventSampleRate` | | `1` | Deterministic per person (section 18) |
 | `tracesSampleRate` | `TASALIO_TRACES_SAMPLE_RATE` | `1` | Respects a parent's decision |
+| `tracesSampler` | | none | Optional. A rate per root span, in place of `tracesSampleRate` (section 18) |
 | `flushAt` | | `20` client, `100` backend | Items that trigger a send |
 | `flushIntervalMs` | | `5000` | |
 | `maxQueueSize` | | `1000` | Section 16 |
@@ -326,7 +327,7 @@ Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OT
 
 ### 10.2 Sampling
 
-- `tracesSampleRate` decides at the root, by `trace_id` (section 18). A unit of work with an incoming `traceparent` MUST follow its sampled flag.
+- `tracesSampleRate`, or the rate `tracesSampler` returns, decides at the root, by `trace_id` (section 18). A unit of work with an incoming `traceparent` MUST follow its sampled flag.
 - A sampled-out trace still has its trace id (section 6.2): errors and logs link to it, the spans are not sent.
 - A root sampled at a rate below 1 SHOULD write the rate into `tracestate` as OpenTelemetry's threshold, `ot=th:<hex>`, so the server can weight the traffic it did not see.
 - `client` A client SDK makes no spans of its own in 1.0. It decides the sampled flag for the `traceparent` it propagates with the same rate and keeps it for the page view.
@@ -489,6 +490,7 @@ Fixtures: `fixtures/consent.json`.
 
 - Deterministic sampling uses FNV-1a, 32-bit, over the UTF-8 bytes of the unit, divided by `0xFFFFFFFF`, as in [`fixtures/sampling.json`](fixtures/sampling.json). A record is kept when that number is below the rate.
 - The unit is `user_id`, else `device_id`, for events; the session for replay; the `trace_id` for traces. So one person is in or out of a funnel in every SDK they touch.
+- `tracesSampler`, where an SDK has it, is called once for each root span without an incoming `traceparent`, with the span's name and the attributes known when it starts: on a request at least `http.request.method`, `http.route` and `url.path`. The rate it returns, clamped to 0..1, replaces `tracesSampleRate` for that trace. An incoming sampled flag always wins, and child spans follow their root.
 - Errors are sampled at random per occurrence.
 - A sampled-out record is counted `sample_rate`.
 

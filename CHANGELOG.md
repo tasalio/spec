@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- `tracesSampler`: an optional function that gives each root span its own trace rate from its name and attributes, such as a request's route.
+
 ## 1.0.0
 
 First version, for the Tasalio SDKs, with:
