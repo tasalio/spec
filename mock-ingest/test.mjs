@@ -4,14 +4,18 @@ import assert from 'node:assert/strict';
 
 const server = spawn(process.execPath, [new URL('./server.mjs', import.meta.url).pathname, '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
 const base = (await new Promise((ok) => server.stdout.once('data', ok))).toString().match(/http:\/\/\S+/)[0];
-const key = { 'x-tasalio-key': 'tsl_pk_test', 'content-type': 'application/json' };
+const key = { authorization: 'Bearer tsl_pk_test', 'content-type': 'application/json' };
 
 try {
   let r = await fetch(`${base}/v1/batch`, { method: 'POST', headers: key, body: JSON.stringify({ batch: [{ name: 'a' }, { name: 'b' }] }) });
   assert.equal(r.status, 202);
   assert.deepEqual(await r.json(), { received: 2, rejected: 0, errors: [] });
 
-  r = await fetch(`${base}/v1/batch`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  for (const headers of [{}, { 'x-tasalio-key': 'tsl_pk_test' }]) {
+    r = await fetch(`${base}/v1/batch`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+    assert.equal(r.status, 401);
+  }
+  r = await fetch(`${base}/v1/batch?_k=tsl_sk_test`, { method: 'POST', body: '{}' });
   assert.equal(r.status, 401);
 
   await fetch(`${base}/__respond`, { method: 'POST', body: JSON.stringify([{ endpoint: '/v1/errors', status: 429, headers: { 'retry-after': '30' } }]) });
@@ -28,13 +32,13 @@ try {
   r = await fetch(`${base}/v1/check-ins/tok/start?rid=1`);
   assert.equal(r.status, 200);
 
-  r = await fetch(`${base}/v1/sourcemaps`, { method: 'POST', headers: { 'x-tasalio-key': 'tsl_pk_test', 'content-type': 'multipart/form-data; boundary=b' }, body: '--b\r\nContent-Disposition: form-data; name="file"; filename="a.js.map"\r\n\r\n{}\r\n--b--\r\n' });
+  r = await fetch(`${base}/v1/sourcemaps`, { method: 'POST', headers: { authorization: 'Bearer tsl_pk_test', 'content-type': 'multipart/form-data; boundary=b' }, body: '--b\r\nContent-Disposition: form-data; name="file"; filename="a.js.map"\r\n\r\n{}\r\n--b--\r\n' });
   assert.equal(r.status, 201);
   assert.equal((await r.json()).stored, 1);
 
   const seen = await (await fetch(`${base}/__requests`)).json();
-  assert.deepEqual(seen.map((q) => q.path), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/errors', '/v1/config', '/v1/check-ins/tok/start', '/v1/sourcemaps']);
-  assert.deepEqual(seen[3].body, { errors: [{}] });
+  assert.deepEqual(seen.map((q) => q.path), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch', '/v1/errors', '/v1/config', '/v1/check-ins/tok/start', '/v1/sourcemaps']);
+  assert.deepEqual(seen[5].body, { errors: [{}] });
   console.log('mock ingest ok');
 } finally {
   server.kill();

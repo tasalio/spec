@@ -1,6 +1,6 @@
 # How every Tasalio SDK behaves
 
-Version 1.3.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+Version 1.4.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
 
 The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
 
@@ -353,7 +353,7 @@ Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OT
 - `checkIn(token, 'start' | 'ok' | 'fail' | exitCode, { runId? })` calls `/v1/check-ins/<token>` as api.md §18.2 describes. A start and its finish share `?rid=`.
 - `withHeartbeat(token, fn)` sends `start`, runs `fn`, then sends `ok`, or `fail` with the error's message as the body when `fn` throws, and throws it on. It returns what `fn` returns.
 - A ping MUST NOT throw into the job, and MUST NOT make it wait on the network. An SDK with a background sender queues pings in the order they were made and sends each once, without retry, so a late `start` never lands after its finish; `flush` and `close` cover queued pings. An SDK with no background sender sends in-line, never longer than `requestTimeoutMs`. A failed ping is logged.
-- The token is a secret and the ping's only credential: a ping MUST NOT carry `X-Tasalio-Key` or `?_k=`.
+- The token is a secret and the ping's only credential: a ping MUST NOT carry `Authorization` or `?_k=`.
 - A client SDK MUST NOT offer heartbeats.
 - Each framework scheduler SHOULD get a one-line hook: Laravel's scheduler (on by default for scheduled tasks with a token), Symfony Scheduler, Celery beat, Solid Queue recurring tasks, sidekiq-cron, node-cron and `cron`, Vercel cron, Go's `robfig/cron`.
 
@@ -421,18 +421,19 @@ Every record goes through the same steps, in this order. Each drop is counted wi
 
 ### 15.2 Requests
 
-- `browser` Every request to ingest is CORS-simple: `Content-Type: text/plain`, the key as `?_k=`, no custom headers. Any other header or content type makes the browser send an `OPTIONS` preflight first: an extra round trip per send, and requests made while the page closes are more likely to be lost. A gzipped body says so with `?compression=gzip` instead of `Content-Encoding`.
-- `server` `mobile` `edge` Every other runtime sends the key as `X-Tasalio-Key` and SHOULD send `User-Agent: <$lib>/<$lib_version>`, e.g. `tasalio-python/1.2.0`, and `Content-Encoding: gzip` for a gzipped body. The SDK's name also rides in `context.$lib`.
+- Every request to ingest MUST carry the key as `Authorization: Bearer <key>`, the standard header proxies, logs and secret scanners already treat as a credential. `X-Tasalio-Key` is gone.
+- `browser` The `Authorization` header makes the browser send an `OPTIONS` preflight; ingest answers it with `Access-Control-Max-Age`, so a page pays for it once. Only `sendBeacon` and the image pixel, which cannot set headers, send the key as `?_k=`, and only the publishable `tsl_pk_` key. A gzipped beacon says so with `?compression=gzip`.
+- `server` `mobile` `edge` SDKs SHOULD send `User-Agent: <$lib>/<$lib_version>`, e.g. `tasalio-python/1.2.0`, and `Content-Encoding: gzip` for a gzipped body. The SDK's name also rides in `context.$lib`.
 - Bodies over 1 KiB SHOULD be gzipped where the runtime can (`CompressionStream` in browsers).
 - Batches are split by count (`limits.json` `batch.maxItems`, `errors.maxItems`) and by bytes (`request.maxBodyBytes`). A `413` is halved down to a single record; a record that still does not fit is dropped as `invalid`.
 - One deadline per request covers compression, the request and reading the body. A body that never finishes is a timeout, and a timeout is a failure.
-- `client` On page hide, the SDK sends what it can with `sendBeacon` or `fetch` with `keepalive`, with the key as `?_k=`.
+- `client` On page hide, the SDK sends what it can with `sendBeacon`, with the key as `?_k=`.
 - Attempts made while the browser reports itself offline MUST NOT use up the retry budget.
 - `client` `mobile` The body of `/v1/batch` and `/v1/errors` SHOULD carry `sent_at`, the ISO-8601 time the request was built by the device's clock. Ingest compares it with its own clock and shifts the records' timestamps by the difference before the timestamp window check, so a phone set an hour ahead is not refused. Records keep the timestamps they were captured with; only ingest corrects them.
 
 ### 15.3 OTLP
 
-Requests to `/v1/logs` and `/v1/traces` carry the secret key in `X-Tasalio-Key`, never in the query string, and follow OTLP/HTTP: retry `429`, `502`, `503` and `504` with backoff and `Retry-After`; `400` and `403` are final; a `partial_success` is never retried.
+Requests to `/v1/logs` and `/v1/traces` carry the secret key in `Authorization: Bearer`, never in the query string, and follow OTLP/HTTP: retry `429`, `502`, `503` and `504` with backoff and `Retry-After`; `400` and `403` are final; a `partial_success` is never retried.
 
 ### 15.4 Idempotency
 
@@ -510,7 +511,7 @@ Fixtures: `fixtures/consent.json`.
 - `sendDefaultPii: false` (the default) leaves out IP addresses, cookies, request and response bodies, and every request header outside the list below. The server never stores a raw IP either way.
 - Values under a key matching the built-in list become `[Filtered]` before queueing; the key stays. A key is split into lowercase words at `_`, `-`, `.`, spaces and camelCase boundaries (`userToken` is `user token`), and it matches when the entry's words appear in it as a run. So `user_token` and `X-Api-Key` match, while `author`, `inside` and `cache_key` do not. The list: `password`, `passwd`, `pwd`, `secret`, `token`, `auth`, `authorization`, `api key`, `apikey`, `private key`, `jwt`, `bearer`, `session`, `session id`, `sessionid`, `sid`, `cookie`, `set cookie`, `csrf`, `xsrf`, `credential`, `credentials`, `card number`, `cvv`, `ssn`, `iban`. `redactedKeys` adds entries in the same form.
 - `client` Page URLs are cut to origin and path. The five `utm_*` parameters are read into properties first.
-- `server` `edge` **Request headers.** With `sendDefaultPii: false`, an SDK that records an incoming request's headers MUST send only `accept`, `accept-language`, `content-length`, `content-type`, `host`, `referer` and `user-agent`, matched case-insensitively. Every other header is left out, name and value: an app's own secrets (`X-Api-Key`, `X-Tasalio-Key`, signature headers) and the visitor's IP (`X-Forwarded-For`, `CF-Connecting-IP`) have names no list can predict. `referer` is reduced like a span URL. With `sendDefaultPii: true` every header is sent, but a header whose lowercased name contains `auth`, `token`, `secret`, `password`, `passwd`, `pwd`, `key`, `jwt`, `bearer`, `sso`, `saml`, `csrf`, `xsrf`, `credential`, `session`, `sid`, `identity`, `signature` or `cookie`, or matches `redactedKeys`, has its value replaced by `[Filtered]`. Sentry's own default list, plus `signature` and `cookie`.
+- `server` `edge` **Request headers.** With `sendDefaultPii: false`, an SDK that records an incoming request's headers MUST send only `accept`, `accept-language`, `content-length`, `content-type`, `host`, `referer` and `user-agent`, matched case-insensitively. Every other header is left out, name and value: an app's own secrets (`X-Api-Key`, `X-Shopify-Access-Token`, signature headers) and the visitor's IP (`X-Forwarded-For`, `CF-Connecting-IP`) have names no list can predict. `referer` is reduced like a span URL. With `sendDefaultPii: true` every header is sent, but a header whose lowercased name contains `auth`, `token`, `secret`, `password`, `passwd`, `pwd`, `key`, `jwt`, `bearer`, `sso`, `saml`, `csrf`, `xsrf`, `credential`, `session`, `sid`, `identity`, `signature` or `cookie`, or matches `redactedKeys`, has its value replaced by `[Filtered]`. Sentry's own default list, plus `signature` and `cookie`.
 - `server` `edge` **Request paths.** A request's `url.path` and the error's request path carry the route template when the framework knows it (`/users/{id}`), else the path reduced. The server-side counterpart of `$route`.
 - **Reduced paths and URLs.** A path loses its query and fragment, and each segment, read percent-decoded, becomes `*` when it is all digits, holds an `@`, or is 16 characters or longer and either holds a digit or is made only of hex digits and `-`. A URL loses its userinfo, query and fragment, and its path is reduced the same way. Span URLs (`url.full`), breadcrumb URLs and `referer` are reduced. [`fixtures/privacy.json`](fixtures/privacy.json) has the cases. Page URLs in client SDKs keep their path for product analytics.
 - Content scrubbing (emails or card numbers inside free text) is left to the server's project settings.

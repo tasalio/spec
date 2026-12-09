@@ -10,7 +10,8 @@ let config = {};
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'Content-Type, Content-Encoding, X-Tasalio-Key',
+  'access-control-allow-headers': 'Authorization, Content-Type, Content-Encoding',
+  'access-control-max-age': '86400',
   'access-control-expose-headers': 'Retry-After, X-RateLimit-Categories',
 };
 
@@ -51,7 +52,9 @@ const server = createServer(async (req, res) => {
   const path = url.pathname.replace(/\/$/, '');
   requests.push({ method: req.method, path, query: Object.fromEntries(url.searchParams), headers: req.headers, body, at: Date.now() });
 
-  if (!req.headers['x-tasalio-key'] && !url.searchParams.get('_k') && !path.startsWith('/v1/check-ins/')) {
+  const bearer = /^Bearer \S+$/.test(req.headers.authorization ?? '');
+  const beacon = url.searchParams.get('_k')?.startsWith('tsl_pk_');
+  if (!bearer && !beacon && !path.startsWith('/v1/check-ins/')) {
     return send(res, { status: 401, body: { error: 'missing_api_key' } });
   }
   const i = script.findIndex((r) => !r.endpoint || r.endpoint === path);

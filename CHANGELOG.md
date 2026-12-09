@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- Every SDK sends its key as `Authorization: Bearer <key>`. `X-Tasalio-Key` is gone from the spec and the mock ingest, which now refuses it.
+- Browser requests carry the header too and pay one cached preflight; `?_k=` stays only for `sendBeacon` and the pixel, with the publishable key.
+
 ## 1.3.0
 
 - A backend SDK sends only seven request headers by default (`accept`, `accept-language`, `content-length`, `content-type`, `host`, `referer`, `user-agent`). With `sendDefaultPii` it sends the rest, with any name holding a sensitive term filtered.
