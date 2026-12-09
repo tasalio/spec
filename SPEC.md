@@ -563,7 +563,7 @@ Fixtures: `fixtures/config.json`.
 - Each SDK's README has: install, a one-file setup per framework, every option (generated from the options type), `reset()` on logout, `flush` and `close` for serverless, consent, and the default integrations.
 - An SDK that runs bundled JavaScript (browser, Node, React Native) reads the debug-id registries: `_tasalioDebugIds`, then `_sentryDebugIds` from builds stamped by Sentry's tools, then `_debugIds`, where Next.js 16's Turbopack registers its own. Each maps a stack trace taken where the id was registered to the id; a frame whose file matches that stack's file gets the id. Where the first registry has an entry for a file, the later ones are not read for it. React Native frames name the bundle as Hermes reports it (`address at index.android.bundle:1:9`), and match the same way.
 - Each framework adapter has an example app that CI builds and runs against the mock ingest.
-- The install guide the Tasalio agent reads (`get_install_guide`) is generated from the published packages, never typed by hand.
+- The install guide the Tasalio agent reads (`get_install_guide`) is kept in the Tasalio server and tested against the list of published packages.
 - An SDK ships its agent guidance where its ecosystem looks: a Laravel Boost guideline in the PHP package, an `AGENTS.md` snippet in the README.
 
 ---
