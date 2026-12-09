@@ -1,6 +1,6 @@
 # How every Tasalio SDK behaves
 
-Version 1.1.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+Version 1.2.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
 
 The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
 
@@ -113,7 +113,13 @@ Every SDK MUST offer this surface. Casing follows the language; the meaning does
 | `flush(timeoutMs?)` | Sends what is queued and waits | `true` when all of it was accepted |
 | `close(timeoutMs?)` | Final flush, then stops for good | the same outcome on every call |
 
-Client SDKs add `optIn()`, `optOut()`, `getDeviceId()`, `getSessionId()` and `getReplayId()`. Backend SDKs add the scope boundary of their runtime (`enterScope()` in Node, a middleware everywhere) and `scopeFromRequest(request)`.
+Client SDKs add `optIn()`, `optOut()`, `getDeviceId()`, `getSessionId()` and `getReplayId()`. Backend SDKs add the scope boundary of their runtime (`enterScope()` in Node, a middleware everywhere) and `scopeFromRequest(request)`. They SHOULD also offer, so a trace can cross a queue and reach log lines the SDK does not send:
+
+| Call | Does | Returns |
+|---|---|---|
+| `traceIds()` | The current unit of work's trace id and active span id | both, or empty outside a unit of work |
+| `traceparent()` | The active span as a `traceparent` header value, to hand to a job | the value, or empty outside a unit of work |
+| `continueTrace(traceparent, fn)` | Runs `fn` as a new unit of work in that trace: its spans are children of that span and follow its sampled flag. An invalid value starts a new trace | what `fn` returns |
 
 - Every argument MUST be accepted untyped at the boundary and checked inside. A wrong argument is a logged no-op (section 21).
 - `close` is terminal and `flush` is reusable. `shutdown` MAY be an alias of `close`. Neither may be renamed to mean the other.
@@ -307,6 +313,7 @@ An SDK MAY suppress rapid repeats of one error shape, only in a **fixed** window
   - attributes `user.id`, `session.id`, `device.id` when known, and the caller's own attributes
 - A log at error level or above that carries an exception (`logger.exception` in Python, `Log::error($e)` in Laravel, `logger.error(err)` in pino) MUST also be captured as an error with mechanism `logger`, once.
 - Log records MUST be scrubbed by section 19 before queueing. `beforeSendLog` MAY drop or change them.
+- `server` Where the hook also carries spans (Rust's `tracing`), the app MUST be able to turn its log records and its breadcrumbs off, each on its own, for logs that leave another way (stdout and a log shipper). Spans and errors still go.
 - `console` capture is opt-in in JavaScript (`captureConsole: ['error']`). Apps built by agents log with `console.log`, so the install guide offers it.
 
 ---
@@ -321,7 +328,8 @@ Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OT
 - One span per outgoing HTTP request through the runtime's standard client (and the common libraries named in each SDK's step): kind `CLIENT`, name `<method>`, attributes `http.request.method`, `url.full` (query removed), `server.address`, `http.response.status_code`.
 - One span per job or task: kind `CONSUMER`, name the job's class or task name, attributes `messaging.system` (`laravel`, `symfony_messenger`, `celery`, `sidekiq`, `active_job`, `bullmq`), `messaging.destination.name` (the queue).
 - Database spans where the framework publishes query events without extra packages: Laravel, Doctrine, ActiveRecord (ActiveSupport notifications), Django: kind `CLIENT`, `db.system.name`, `db.query.text` with literals masked, `db.operation.name`.
-- `startSpan(name, fn)` for the caller's own spans.
+- `startSpan(name, fn, { attributes })` for the caller's own spans. `tracesSampler` sees the attributes of a root span.
+- `server` A logger hook that also carries spans (Rust's `tracing`) keeps spans of every level the app's own filter lets through, and reads `otel.name`, `otel.kind` and `otel.status_code` as `tracing-opentelemetry` does: they set the span's name, kind and status, and are not attributes. An `ERROR` event marks its span as an error unless the status was set to `OK`.
 - At most 1,000 spans per trace in one process; the rest are dropped and counted. A trace's spans are sent when its root ends, and a long job or CLI command flushes finished spans every `flushIntervalMs`.
 - Span status is `ERROR` for 5xx responses and thrown exceptions; 4xx on a `SERVER` span is not an error.
 
@@ -345,7 +353,8 @@ Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OT
 - `checkIn(token, 'start' | 'ok' | 'fail' | exitCode, { runId? })` calls `/v1/check-ins/<token>` as api.md §18.2 describes. A start and its finish share `?rid=`.
 - `withHeartbeat(token, fn)` sends `start`, runs `fn`, then sends `ok`, or `fail` with the error's message as the body when `fn` throws, and throws it on. It returns what `fn` returns.
 - A ping MUST NOT throw into the job, and MUST NOT make it wait on the network. An SDK with a background sender queues pings in the order they were made and sends each once, without retry, so a late `start` never lands after its finish; `flush` and `close` cover queued pings. An SDK with no background sender sends in-line, never longer than `requestTimeoutMs`. A failed ping is logged.
-- The token is a secret. A client SDK MUST NOT offer heartbeats.
+- The token is a secret and the ping's only credential: a ping MUST NOT carry `X-Tasalio-Key` or `?_k=`.
+- A client SDK MUST NOT offer heartbeats.
 - Each framework scheduler SHOULD get a one-line hook: Laravel's scheduler (on by default for scheduled tasks with a token), Symfony Scheduler, Celery beat, Solid Queue recurring tasks, sidekiq-cron, node-cron and `cron`, Vercel cron, Go's `robfig/cron`.
 
 ---

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Backend SDKs SHOULD offer `traceIds()`, `traceparent()` and `continueTrace(traceparent, fn)`, so a trace crosses a queue and log lines written to stdout link to it.
+- `startSpan` takes `attributes`, which `tracesSampler` sees on a root span.
+- A logger hook that carries spans (Rust's `tracing`) reads `otel.name`, `otel.kind` and `otel.status_code`, keeps spans below `INFO` when the app's filter does, and can turn its log records and breadcrumbs off.
+- A heartbeat ping carries its token and no key.
+
 ## 1.1.0
 
 - `tracesSampler`: an optional function that gives each root span its own trace rate from its name and attributes, such as a request's route.
