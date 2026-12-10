@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.5.0
+
+### Behaviour
+
+- Redaction is the SDK's job, on every surface: exception messages, source lines, breadcrumbs, properties, registered properties, traits, tags on the scope and per call, context, span names and attributes, log bodies and attributes, heartbeat output and replay. Every string passes the value patterns of `contracts/redact-patterns.json`; keys follow `contracts/redacted-keys.json`, split at acronyms too (`AWSSecretKey`). New options `redactValues`, `redactEnvValues` (backends, on by default) and `requestHeaders`; `redactedKeys` takes patterns, and framework filter lists add to it with their own meaning. Redaction runs after the `before*` hooks and before strings are cut. A span's or log line's own `user.id`, `session.id` and `device.id` are kept.
+- Normalising runs no app code: an unknown object is sent as its type name. Bodies, arguments and local variables are never sent; the host name only with `serverName`.
+- Client page paths lose token-like segments (`/reset-password/*`); mobile screen names and deep links too.
+- Transport: one deadline per request, name resolution and connecting included; one kept-alive connection, and one retry on a new connection when a reused one resets before the response; `408` is retried like `503`; any `Retry-After` or `X-RateLimit-Categories` wait is clamped to one hour (monthly caps stay at six); an HTML response is a network failure, and a client treats a `3xx` as one; `maxBatchSize` halves after a timeout; clocks for holds, rate valves and durations are monotonic; caller-supplied `eventId` and `timestamp`.
+- Queues: `maxQueueBytes` (1 MiB client, 16 MiB backend); backend `maxQueueSize` is 10,000; logs and spans are queued apart and never evict events, identifies, errors or check-ins. Backends flush on `SIGTERM` and `SIGINT` (`handleSignals`) and exit as the signal would have.
+- `optOut()` drops queued records that carry identity, counted with the new reason `consent`.
+- Logs: `logLevel` (default `info`), `maxLogsPerSecond`, valid UTF-8 cut on code points, the `limits.json` `otlp` limits, maps and errors as messages, and in-process pino and winston rules.
+- Heartbeats are addressed by handle: `POST /v1/check-ins` with the secret key, an optional `monitor` config that creates or updates the monitor, `startHeartbeat` for workers, ordered retry up to 3 attempts, no more pings after a `404`, exit codes outside 0 to 255 sent as `fail`, at most 100 pings waiting, and a `heartbeats` switch that is off in development. 32-hex tokens keep working.
+- Replay starts a new replay on a new session, holds offline segments up to 20 MiB, masks `contenteditable`, shadow roots and same-origin iframes, and strips the query from `href`, `src`, `srcset` and `action`. Dead clicks wait 2.5 s and skip modifier clicks, leaving links and form submits; vitals belong to the page that loaded.
+- Context gains `$timezone`, and on mobile and desktop `$app_version` and `$app_build`. Bots are filtered with `contracts/bot-user-agents.json`.
+- New sections: 13.1 framework traps and 27 performance budgets. New capability `native-crashes`. The mock ingest has seven fault modes and takes handle check-ins.
+
+### Settled
+
+The nine places where this spec, api.md and the server disagreed:
+
+- Browser authentication: browsers send simple requests with `?_k=` as api.md §1.2 says, reversing the browser half of 1.4.0, so no send waits on a preflight.
+- Value scrubbing: the SDK redacts every surface; the server's scrubbing is a second line, and api.md §14 still holds for the analytics path.
+- Request bodies: never sent, whatever `sendDefaultPii` says.
+- Invalid replay selectors: an invalid mask or block selector turns replay off; an invalid unmask selector is skipped.
+- Heartbeat retries: in order, up to 3 attempts, `404` and `429` final.
+- Failure output: the last 10,000 UTF-8 bytes, the tail the server keeps.
+- `sent_at`: ingest corrects only timestamps outside its window, so a resent record still de-duplicates.
+- Recording URLs: attributes lose their query and fragment too, not only page URLs.
+- Rate valves: `maxErrorsPerMinute` and `maxLogsPerSecond`.
+
 ## 1.4.0
 
 - Breaking: every SDK sends its key as `Authorization: Bearer <key>` instead of `X-Tasalio-Key`. The mock ingest accepts nothing else.

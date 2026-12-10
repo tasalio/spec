@@ -652,14 +652,18 @@
         }
       ],
       "expect": {
-        "itemCount": {
-          "/v1/logs": 100
-        },
+        "sent": [
+          {
+            "endpoint": "/v1/logs",
+            "item": {
+              "body": "flood"
+            }
+          }
+        ],
         "report": [
           {
             "reason": "ratelimit",
-            "category": "log",
-            "quantity": 200
+            "category": "log"
           }
         ]
       }

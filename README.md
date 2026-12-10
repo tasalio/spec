@@ -61,7 +61,7 @@ The wire format is [`api.md`](https://tasalio.com/api.md).
    ```json
    {
      "$schema": "https://raw.githubusercontent.com/tasalio/spec/main/schema/tasalio-spec.schema.json",
-     "spec": "1.4.0",
+     "spec": "1.5.0",
      "lib": "tasalio-python",
      "runtimes": ["server"],
      "capabilities": ["common", "server", "otlp", "heartbeats", "config"],
