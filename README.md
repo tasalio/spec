@@ -100,7 +100,7 @@ A queued response may carry `fault` in place of `status`, to play a broken netwo
 | `slow-accept` | Holds the next new connection unread for `ms` (5000), then answers as usual |
 | `close-idle-sockets` | Answers, then closes the connection `ms` (100) later without warning, as a NAT or a frozen Lambda does |
 
-`POST /v1/check-ins` takes a handle check-in with the secret key (SPEC section 11) and answers `200 {"ok": true}`; a public key gets `403`.
+`POST /v1/check-ins` takes a check-in by handle with the secret key (SPEC section 11) and answers `200 {"ok": true}`, `400 handle_required` or `invalid_status`; a public key, or the secret key in `?_k=`, gets `403 otlp_scope_required`. Script `404 monitor_not_found`, `400 invalid_monitor`, `429 check_in_rate_limited` or a `200` with `config_refused` through `/__respond`.
 
 ## Changing the spec
 

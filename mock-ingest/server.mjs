@@ -19,7 +19,11 @@ const CORS = {
 function defaults(path, body) {
   if (path === '/v1/config') return { status: 200, body: config, headers: { 'cache-control': 'public, max-age=60' } };
   if (path.startsWith('/v1/check-ins/')) return { status: 200, body: { ok: true } };
-  if (path === '/v1/check-ins') return body?.handle ? { status: 200, body: { ok: true } } : { status: 400, body: { error: 'handle_required' } };
+  if (path === '/v1/check-ins') {
+    if (!body?.handle) return { status: 400, body: { error: 'handle_required' } };
+    if (!['start', 'ok', 'fail'].includes(body.status)) return { status: 400, body: { error: 'invalid_status' } };
+    return { status: 200, body: { ok: true } };
+  }
   if (path === '/v1/sourcemaps') return { status: 201, body: { stored: (String(body).match(/filename="/g) ?? []).length, duplicates: 0, evicted: 0, artifacts: [] } };
   if (path === '/v1/sourcemaps/check') return { status: 200, body: { stored: [], limits: { maxFileBytes: 20971520, maxPartBytes: 20971520, maxRequestBytes: 62914560, maxBatchBytes: 16777216, concurrency: 4, compression: ['gzip'] } } };
   if (path === '/v1/logs' || path === '/v1/traces' || path === '/v1/metrics') return { status: 200, body: {} };
@@ -67,12 +71,12 @@ const server = createServer({ requestTimeout: 0 }, async (req, res) => {
   requests.push({ method: req.method, path, query: Object.fromEntries(url.searchParams), headers: req.headers, body, at: Date.now() });
 
   const bearer = /^Bearer \S+$/.test(req.headers.authorization ?? '');
-  const beacon = url.searchParams.get('_k')?.startsWith('tsl_pk_');
-  if (!bearer && !beacon && !path.startsWith('/v1/check-ins/')) {
-    return send(res, { status: 401, body: { error: 'missing_api_key' } });
+  const key = url.searchParams.get('_k');
+  if (path === '/v1/check-ins' && (key || bearer) && !(req.headers.authorization ?? '').startsWith('Bearer tsl_sk_')) {
+    return send(res, { status: 403, body: { error: 'otlp_scope_required' } });
   }
-  if (path === '/v1/check-ins' && !(req.headers.authorization ?? '').startsWith('Bearer tsl_sk_')) {
-    return send(res, { status: 403, body: { error: 'write_scope_required' } });
+  if (!bearer && !key?.startsWith('tsl_pk_') && !path.startsWith('/v1/check-ins/')) {
+    return send(res, { status: 401, body: { error: 'missing_api_key' } });
   }
   const i = script.findIndex((r) => r.fault !== 'slow-accept' && (!r.endpoint || r.endpoint === path));
   const { fault, ms, ...scripted } = i === -1 ? {} : script.splice(i, 1)[0];

@@ -61,9 +61,13 @@ try {
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { ok: true });
   r = await fetch(`${base}/v1/check-ins`, { method: 'POST', headers: key, body: JSON.stringify({ handle: 'nightly-sync', status: 'ok' }) });
-  assert.equal(r.status, 403);
+  assert.deepEqual([r.status, (await r.json()).error], [403, 'otlp_scope_required']);
+  r = await fetch(`${base}/v1/check-ins?_k=tsl_sk_test`, { method: 'POST', body: JSON.stringify({ handle: 'nightly-sync', status: 'ok' }) });
+  assert.deepEqual([r.status, (await r.json()).error], [403, 'otlp_scope_required']);
   r = await fetch(`${base}/v1/check-ins`, { method: 'POST', headers: secret, body: JSON.stringify({ status: 'ok' }) });
-  assert.equal(r.status, 400);
+  assert.deepEqual([r.status, (await r.json()).error], [400, 'handle_required']);
+  r = await fetch(`${base}/v1/check-ins`, { method: 'POST', headers: secret, body: JSON.stringify({ handle: 'nightly-sync', status: 'done' }) });
+  assert.deepEqual([r.status, (await r.json()).error], [400, 'invalid_status']);
   r = await fetch(`${base}/v1/check-ins`, { method: 'POST', body: '{}' });
   assert.equal(r.status, 401);
   assert.equal((await (await fetch(`${base}/__requests`)).json())[0].body.runId, 'r1');

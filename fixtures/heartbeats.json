@@ -186,7 +186,7 @@
             "checkIn": {
               "handle": "nightly-sync",
               "status": "ok",
-              "exitCode": 0
+              "exitCode": null
             }
           }
         ]
@@ -237,11 +237,6 @@
           {
             "checkIn": {
               "status": "ok"
-            }
-          },
-          {
-            "checkIn": {
-              "exitCode": 0
             }
           }
         ]
@@ -412,8 +407,8 @@
         {
           "endpoint": "/v1/check-ins",
           "status": 429,
-          "headers": {
-            "Retry-After": "30"
+          "body": {
+            "error": "check_in_rate_limited"
           }
         }
       ],
@@ -440,6 +435,109 @@
         "requests": {
           "/v1/check-ins": 2
         }
+      }
+    },
+    {
+      "name": "a refused monitor config is logged once and the check-in counts",
+      "capability": "heartbeats",
+      "respond": [
+        {
+          "endpoint": "/v1/check-ins",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "config_refused": "schedule is not a cron expression"
+          }
+        },
+        {
+          "endpoint": "/v1/check-ins",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "config_refused": "schedule is not a cron expression"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "do": "checkIn",
+          "args": [
+            "nightly-sync",
+            "start",
+            {
+              "monitor": {
+                "name": "Nightly sync",
+                "schedule": "every night"
+              }
+            }
+          ]
+        },
+        {
+          "do": "checkIn",
+          "args": [
+            "nightly-sync",
+            "ok"
+          ]
+        },
+        {
+          "do": "flush"
+        }
+      ],
+      "expect": {
+        "requests": {
+          "/v1/check-ins": 2
+        },
+        "logged": [
+          "warn"
+        ]
+      }
+    },
+    {
+      "name": "a 400 is final and logged",
+      "capability": "heartbeats",
+      "respond": [
+        {
+          "endpoint": "/v1/check-ins",
+          "status": 400,
+          "body": {
+            "error": "invalid_monitor",
+            "message": "grace must be 1 to 40320"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "do": "checkIn",
+          "args": [
+            "nightly-sync",
+            "start",
+            {
+              "monitor": {
+                "name": "Nightly sync",
+                "interval_seconds": 3600,
+                "grace": 0
+              }
+            }
+          ]
+        },
+        {
+          "do": "checkIn",
+          "args": [
+            "nightly-sync",
+            "ok"
+          ]
+        },
+        {
+          "do": "flush"
+        }
+      ],
+      "expect": {
+        "requests": {
+          "/v1/check-ins": 2
+        },
+        "logged": [
+          "error"
+        ]
       }
     },
     {

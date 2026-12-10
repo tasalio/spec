@@ -11,9 +11,10 @@
 - Queues: `maxQueueBytes` (1 MiB client, 16 MiB backend); backend `maxQueueSize` is 10,000; logs and spans are queued apart and never evict events, identifies, errors or check-ins. Backends flush on `SIGTERM` and `SIGINT` (`handleSignals`) and exit as the signal would have.
 - `optOut()` drops queued records that carry identity, counted with the new reason `consent`.
 - Logs: `logLevel` (default `info`), `maxLogsPerSecond`, valid UTF-8 cut on code points, the `limits.json` `otlp` limits, maps and errors as messages, and in-process pino and winston rules.
-- Heartbeats are addressed by handle: `POST /v1/check-ins` with the secret key, an optional `monitor` config that creates or updates the monitor, `startHeartbeat` for workers, ordered retry up to 3 attempts, no more pings after a `404`, exit codes outside 0 to 255 sent as `fail`, at most 100 pings waiting, and a `heartbeats` switch that is off in development. 32-hex tokens keep working.
+- Heartbeats are addressed by handle: `POST /v1/check-ins` with the secret key, an optional `monitor` config that creates or updates the monitor, `startHeartbeat` for workers, ordered retry up to 3 attempts, no more pings after a `404`, exit codes outside 0 to 255 sent as `fail`, at most 100 pings waiting, and a `heartbeats` switch that is off in development. Exit code 0 is `ok` without `exitCode`. A `200` with `config_refused` is logged once and counts. A check-in moves its own environment's state. 32-hex tokens keep working.
 - Replay starts a new replay on a new session, holds offline segments up to 20 MiB, masks `contenteditable`, shadow roots and same-origin iframes, and strips the query from `href`, `src`, `srcset` and `action`. Dead clicks wait 2.5 s and skip modifier clicks, leaving links and form submits; vitals belong to the page that loaded.
-- Context gains `$timezone`, and on mobile and desktop `$app_version` and `$app_build`. Bots are filtered with `contracts/bot-user-agents.json`.
+- Context gains `$timezone`, and on mobile and desktop `$app_version` and `$app_build`, stored as ordinary context properties. Bots are filtered with `contracts/bot-user-agents.json`: clients send them no analytics, backends no request or trace.
+- `client_report.overhead` reports what the SDK cost its host, as api.md §5 defines it.
 - New sections: 13.1 framework traps and 27 performance budgets. New capability `native-crashes`. The mock ingest has seven fault modes and takes handle check-ins.
 
 ### Settled
