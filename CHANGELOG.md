@@ -15,6 +15,7 @@
 - Replay starts a new replay on a new session, holds offline segments up to 20 MiB, masks `contenteditable`, shadow roots and same-origin iframes, and strips the query from `href`, `src`, `srcset` and `action`. Dead clicks wait 2.5 s and skip modifier clicks, leaving links and form submits; vitals belong to the page that loaded.
 - Context gains `$timezone`, and on mobile and desktop `$app_version` and `$app_build`, stored as ordinary context properties. Bots are filtered with `contracts/bot-user-agents.json`: clients send them no analytics, backends no request or trace.
 - `client_report.overhead` reports what the SDK cost its host, as api.md §5 defines it.
+- Compiled code is sent as addresses: `instruction_addr` on a frame and `debug_meta.images` on its error (section 7.1), which the server resolves with the symbol file uploaded for the build id (api.md §10.2). `stacks.json` has a Dart case with its `image`, and `limits.json` `sourcemaps` the symbol file limits.
 - New sections: 13.1 framework traps and 27 performance budgets. New capability `native-crashes`. The mock ingest has seven fault modes and takes handle check-ins.
 
 ### Settled
