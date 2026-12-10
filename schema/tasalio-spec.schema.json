@@ -10,7 +10,7 @@
     "spec": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The spec version implemented" },
     "lib": { "type": "string", "pattern": "^tasalio-[a-z0-9-]+$", "description": "The $lib this SDK sends" },
     "runtimes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["browser", "mobile", "server", "edge"] } },
-    "capabilities": { "type": "array", "uniqueItems": true, "items": { "enum": ["common", "server", "browser", "consent", "replay", "otlp", "heartbeats", "config"] } },
+    "capabilities": { "type": "array", "uniqueItems": true, "items": { "enum": ["common", "server", "browser", "consent", "replay", "otlp", "heartbeats", "config", "native-crashes"] } },
     "skipped": {
       "type": "object",
       "description": "Fixture case name to the reason it does not apply",
