@@ -28,7 +28,7 @@ The nine places where this spec, api.md and the server disagreed:
 - Value scrubbing: the SDK redacts every surface; the server's scrubbing is a second line, and api.md §14 still holds for the analytics path.
 - Request bodies: never sent, whatever `sendDefaultPii` says.
 - Invalid replay selectors: an invalid mask or block selector turns replay off; an invalid unmask selector is skipped.
-- Heartbeat retries: in order, up to 3 attempts, `404` and `429` final.
+- Heartbeat retries: in order, up to 3 attempts, `404`, `429` and a `3xx` final.
 - Failure output: the last 10,000 UTF-8 bytes, the tail the server keeps.
 - `sent_at`: every SDK sends it, and ingest corrects only timestamps outside its window, so a resent record still de-duplicates.
 - Recording URLs: attributes lose their query and fragment too, not only page URLs.
