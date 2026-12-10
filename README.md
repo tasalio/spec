@@ -88,6 +88,20 @@ Point an SDK's `host` at `http://localhost:4318`. Every ingest route answers as 
 | `POST /__config` | Sets the `/v1/config` body |
 | `POST /__reset` | Forgets requests, responses and config |
 
+A queued response may carry `fault` in place of `status`, to play a broken network. `ms` sets its timing.
+
+| `fault` | Does |
+|---|---|
+| `hang` | Reads the request and never answers |
+| `drip` | Writes the whole response one byte every `ms` (1000) |
+| `headers-then-stall` | Sends the status and headers, then no body |
+| `reset` | Resets the connection before any response byte |
+| `garbage` | Answers with bytes that are not HTTP, then closes |
+| `slow-accept` | Holds the next new connection unread for `ms` (5000), then answers as usual |
+| `close-idle-sockets` | Answers, then closes the connection `ms` (100) later without warning, as a NAT or a frozen Lambda does |
+
+`POST /v1/check-ins` takes a handle check-in with the secret key (SPEC section 11) and answers `200 {"ok": true}`; a public key gets `403`.
+
 ## Changing the spec
 
 - `contracts/` and `fixtures/sampling.json` are generated from the Tasalio server; never edit them by hand.
