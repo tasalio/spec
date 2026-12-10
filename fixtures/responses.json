@@ -338,6 +338,16 @@
       "why": "A phone or a laptop on a portal must not stop sending for the life of the process."
     },
     {
+      "name": "redirect with an HTML body",
+      "source": "proxy",
+      "status": 302,
+      "headers": { "Location": "https://login.example/", "Content-Type": "text/html; charset=utf-8" },
+      "body": "<html><body>Moved</body></html>",
+      "action": "shutdown",
+      "client": { "action": "retry", "wait": "network" },
+      "why": "Most servers send a redirect with an HTML body. In a backend the status decides: a 3xx stops sending whatever its body."
+    },
+    {
       "name": "proxy error page with 403",
       "source": "proxy",
       "status": 403,
