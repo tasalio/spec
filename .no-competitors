@@ -1,0 +1,3 @@
+# The compat suite runs unmodified SDKs of that vendor against Tasalio.
+path:sentry-compat/
+Sentry SDK

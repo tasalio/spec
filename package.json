@@ -7,7 +7,7 @@
   "type": "module",
   "bin": { "tasalio-mock-ingest": "mock-ingest/server.mjs" },
   "scripts": {
-    "test": "node bin/check.mjs && node mock-ingest/test.mjs",
+    "test": "node bin/check.mjs && bin/no-competitors . && node mock-ingest/test.mjs",
     "mock": "node mock-ingest/server.mjs"
   }
 }

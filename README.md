@@ -50,7 +50,7 @@ How every Tasalio SDK behaves, the cases each one must pass, and a mock ingest s
 | [`fixtures/`](fixtures) | The cases every SDK runs in CI, tagged by capability |
 | [`schema/`](schema) | The schema of the `tasalio-spec.json` each SDK commits |
 | [`mock-ingest/`](mock-ingest) | A dependency-free ingest server that records requests and plays scripted responses |
-| [`sentry-compat/`](sentry-compat) | Unmodified Sentry SDKs sending to Tasalio, to prove the Sentry routes |
+| [`sentry-compat/`](sentry-compat) | Unmodified Sentry SDKs sending to Tasalio, to prove the compatible ingest routes |
 
 The wire format is [`api.md`](https://tasalio.com/api.md).
 
