@@ -387,7 +387,7 @@ Every backend SDK MUST trace without the OpenTelemetry SDK installed, sending OT
 - An app that already runs OpenTelemetry MUST keep working as-is: the SDK detects a registered tracer provider and adds Tasalio's span processor (identity attributes) and exporter to it instead of starting its own tracer.
 - Database and library instrumentation beyond section 10.1 comes from the official OTel instrumentations, offered as an optional one-call setup in Node (`@tasalio/node/otel`) and Python (`tasalio[otel]`). Next.js builds on `@vercel/otel`.
 - Spans from either path carry `user.id`, `session.id`, `device.id`, `service.*` and `deployment.environment.name`.
-- The exporter applies section 19 to every span it sends, those of other instrumentations included: `url.full`, `http.url`, `url.query`, `db.query.text`, `db.statement` and `http.*.header.*`.
+- The exporter applies section 19 to every span it sends, those of other instrumentations included: `url.full`, `http.url`, `url.path`, `http.target`, `url.query`, `db.query.text`, `db.statement` and `http.*.header.*`.
 
 ---
 
@@ -670,6 +670,7 @@ Every SDK redacts what it sends, on every surface, before anything is queued. A 
 
 - `server` `edge` **Request paths.** A request's `url.path` and the error's request path carry the route template when the framework knows it (`/users/{id}`), else the path reduced. The server-side counterpart of `$route`.
 - **Reduced paths and URLs.** A path loses its query and fragment, and each segment, read percent-decoded, becomes `*` when it is all digits, holds an `@`, or is 16 characters or longer and either holds a digit or is made only of hex digits and `-`. A URL loses its userinfo, query and fragment, and its path is reduced the same way. Span URLs (`url.full`), breadcrumb URLs and `referer` are reduced.
+- `server` `edge` **Span attributes.** On every span the SDK sends, its own and those of other instrumentations alike, after `beforeSendSpan`: `url.full` and `http.url` are reduced as URLs, `url.path` and `http.target` as paths, and `url.query` passes the value patterns like any other string. `/reset/abcdef0123456789abcdef?token=…` is `/reset/*` whoever made the span.
 - `client` **Page URLs** are cut to origin and path, after the campaign parameters in `contracts/campaign-params.json` are read into the event's context. Their path keeps short ids for product analytics, but a segment that holds an `@`, or is 16 characters or longer and holds a digit or only hex digits and `-`, becomes `*`: `/reset-password/7f3a9c2e1b7d4f6088aa` is `/reset-password/*` and `/users/42` stays. This covers every page URL and referrer the SDK sends, recordings included. `pageUrl(url)` SHOULD let the app rewrite a page URL before the SDK reads it.
 - `mobile` A screen name that starts with `/` and a deep link are reduced like a page URL, after their campaign parameters are read, so a magic-link token never reaches `$screen_name` or `$url`.
 - [`fixtures/privacy.json`](fixtures/privacy.json) has the cases.

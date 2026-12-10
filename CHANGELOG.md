@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1 (unreleased)
+
+### Behaviour
+
+- Span attributes `url.full` and `http.url` are reduced as URLs and `url.path` and `http.target` as paths on every span an SDK sends, OpenTelemetry's included, after `beforeSendSpan` (section 19.5). `url.query` passes the value patterns.
+
 ## 1.5.0
 
 ### Behaviour
