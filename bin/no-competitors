@@ -4,6 +4,7 @@
 //   bin/no-competitors --message <file>       one commit message (the commit-msg hook)
 //   bin/no-competitors --commits <range> [dir] every commit message in a git range
 // A repo lists its own exceptions in .no-competitors: one per line, "path:<prefix>" skips files, anything else is a token.
+// Commit messages get only the global allowlist: a repo's exceptions never let a name into its history.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ const NAMES = /(?<![a-z0-9])(sentry|posthog|bugsnag|datadog|better ?stack|logtai
 const TRAILERS = /^(co-authored-by|claude-session):|generated with \[?claude/im;
 // Names that code must match: wire endpoints, registry globals, header names, the compat suite.
 const ALLOW = ['_sentryDebugIds', 'sentry-dbid', 'X-Sentry-Auth', 'x-sentry-auth', 'Bugsnag-Api-Key', 'bugsnag-api-key', 'sentryEncodings', 'sentry-compat', '/bugsnag/notify', 'Sentry sentry_key'];
-const SELF = ['bin/no-competitors'];
+const SELF = ['bin/no-competitors', '.no-competitors'];
 
 const args = process.argv.slice(2);
 const problems = [];
@@ -40,13 +41,11 @@ function message(label, body, tokens) {
 }
 
 if (args[0] === '--message') {
-  message('commit message', readFileSync(args[1], 'utf8'), exceptions('.').tokens);
+  message('commit message', readFileSync(args[1], 'utf8'), ALLOW);
 } else if (args[0] === '--commits') {
-  const dir = args[2] ?? '.';
-  const { tokens } = exceptions(dir);
-  for (const entry of git(dir, 'log', '--format=%h%x00%B%x1e', args[1]).split('\x1e')) {
+  for (const entry of git(args[2] ?? '.', 'log', '--format=%h%x00%B%x1e', args[1]).split('\x1e')) {
     const [sha, body] = entry.trim().split('\0');
-    if (sha) message(`commit ${sha}`, body, tokens);
+    if (sha) message(`commit ${sha}`, body, ALLOW);
   }
 } else {
   const dir = args[0] ?? '.';
