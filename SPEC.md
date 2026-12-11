@@ -1,6 +1,6 @@
 # How every Tasalio SDK behaves
 
-Version 1.5.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
+Version 1.6.0. Every SDK in every language follows this document, so a person who knows one SDK knows them all, and an agent can set any of them up the same way.
 
 The bytes on the wire are in [`api.md`](https://tasalio.com/api.md). This document is the behaviour: what an SDK does, when, and why. The numbers live in [`contracts/`](contracts), generated from the server's own constants. The cases live in [`fixtures/`](fixtures), and every SDK runs them in CI.
 
@@ -176,7 +176,13 @@ The browser's identity follows its requests to the app's own server, so a server
 - `baggage` MUST carry `tasalio.device_id` and `tasalio.session_id`, and MAY carry `tasalio.replay_id`. It MUST NOT carry the user id: the server resolves the person from the device.
 - A backend SDK MUST read `traceparent` and `baggage` from every incoming request in every framework adapter, with or without OpenTelemetry. It continues the trace and adopts the device and session for that unit of work.
 - A backend SDK MUST also send `traceparent`, and `baggage` with the same identity, on outgoing requests to its own `tracePropagationTargets` (default: none), so services in one app share a trace.
-- A `traceparent` or `baggage` header the app set on a request itself is kept. The SDK adds its own only when the request has none, and never sends a header twice.
+- A `traceparent` header the app set on a request itself is kept, and the SDK adds none. A `baggage` the app set keeps its members: the SDK adds its `tasalio.*` members to it, replacing only its own, so the request carries one `baggage` header. With no identity to carry, the SDK adds no `baggage`. The SDK never sends a header twice, whatever the case of its name.
+- A string in `tracePropagationTargets` matches a request whose host is that host or a subdomain of it (`api.example.com` matches `eu.api.example.com`), never a host that only contains it (`api.example.com.evil.io`). A regular expression is tested against the whole URL.
+- **One trace per page or screen.** A client starts a new trace on each page view or screen, and also at once when the session rotates (section 4.5) or on `reset()`, so a page left open never keeps one trace past its session.
+- The parent id in the `traceparent` a client sends is the `span_id` its own records carry for that page or screen, never a fresh random id. The `$pageview` or screen event carries that `span_id` and the trace id: it is the browser's node in the trace, and a backend span whose parent is not a stored span leads back to it. A client stores no span of its own for the view.
+- **Baggage travels on.** OpenTelemetry forwards an incoming `baggage` to every outbound call by default, third parties included. The ids are random and never carry the user id; an app that must keep them inside strips `baggage` at its edge.
+- A backend joins repeated `baggage` and `cookie` headers before reading them; a proxy may split one into several.
+- **Server-rendered pages.** A backend SDK that renders HTML SHOULD offer a helper that prints `<meta name="traceparent" content="00-<trace_id>-<span_id>-<flags>">` and `<meta name="baggage" content="tasalio.device_id=…,tasalio.session_id=…">` for the current unit of work, HTML-escaped, and nothing outside a unit of work. A client SDK MUST read both at start: its first page view continues that trace, and it adopts the device and session only when it has none stored. The server's render and the page then share one trace.
 - **Full page loads carry no headers.** A client SDK with cookie persistence MUST write two first-party cookies, and a backend SDK MUST read them when `baggage` is absent:
 
 | Cookie | Value |
@@ -328,6 +334,7 @@ The **error valve** bounds a storm. `maxErrorsPerMinute` (100) caps the occurren
 - Reserved properties every SDK MAY set: `$route` (the route template; the server groups pages, vitals and errors by it), `$account` (the customer or organisation the person acted for), `$lib`, `$lib_version`, `$spec`. Context keys the server lifts into columns are in [`contracts/context-map.json`](contracts/context-map.json); send those spellings.
 - `client` With `filterBots` (`true`), events from a bot are not sent: a user agent that contains, case-insensitively, an entry of `contracts/bot-user-agents.json` or of `botUserAgents`, or `navigator.webdriver` set. Each drop is counted `event_processor`, and the SDK says so once. Errors are still sent.
 - An event MUST respect `limits.json` `batch`: at most `maxPropertiesPerEvent` properties after context is merged, strings at most `maxStringBytes`, nesting at most `maxNestingDepth`.
+- Every event carries the `trace_id` and `span_id` of the unit of work, page or screen it was made in, at the top level (api.md §5.1), so an event leads to the spans, logs and errors around it. A backend stamps them even when tracing is off (section 6.2).
 - Typed events: an SDK MAY generate typed `track` overloads from the project's tracking plan. The wire stays the same.
 
 ---
@@ -540,7 +547,7 @@ Every record goes through the same steps, in this order. Each drop is counted wi
 
 ### 15.3 OTLP
 
-Requests to `/v1/logs` and `/v1/traces` carry the secret key in `Authorization: Bearer`, never in the query string, and follow OTLP/HTTP: retry `429`, `502`, `503` and `504` with backoff and `Retry-After`; `400` and `403` are final; a `partial_success` is never retried.
+Requests to `/v1/logs` and `/v1/traces` carry the secret key in `Authorization: Bearer`, never in the query string, and follow OTLP/HTTP: retry `429`, `502`, `503` and `504` with backoff and `Retry-After`; `400` is final; a `partial_success` is never retried. A `403` holds logs and spans for one hour and then tries again; it never stops events, errors or check-ins. OTLP answers `403` for the monthly caps and a full disk, which end, and for a key without the `otlp` scope, which a retry an hour later costs nothing. OTLP bodies are `google.rpc.Status`, so the SDK never reads an ingest envelope here. A backend SDK given a publishable `tsl_pk_` key sends no OTLP and says so once.
 
 ### 15.4 Idempotency
 
@@ -727,6 +734,7 @@ Fixtures: [`fixtures/hostile.json`](fixtures/hostile.json). Each SDK runs every 
 
 - A client SDK, and a backend SDK with a long-lived process, SHOULD read `GET /v1/config` once at start, in the background, cached for its `max-age`, and fall back to local options when it fails.
 - The server can turn things **down**: `enabled: false`, a product off in `services`, a lower sample rate. The SDK MUST obey. The server can fill an option the code left unset, and MUST NOT raise one the code set.
+- Each fetched config replaces the last one. A config that no longer turns something down restores the code's own value: a product back on, `enabled` back to true, a sample rate back up to the rate the code set and never above it. A process that ran through one paused week does not stay dark until it restarts.
 - `min_sdk_version` maps a `$lib` to a version. An SDK whose own `$lib` is listed with a higher version than its own goes inert and warns once. This is the kill switch for a broken release.
 - Runtimes without a long-lived process (PHP-FPM, Lambda) MAY skip it and rely on `403` and `429`.
 
@@ -762,7 +770,7 @@ Fixtures: `fixtures/config.json`.
 ## 25. Conformance
 
 - Every SDK MUST run every fixture case whose capability it has, asserting only on what it sends, never on internal state.
-- Capabilities: `common` (every SDK), `server` (backend scopes, several clients), `browser` (page-owned identity; `mobile` runs these too), `mobile` (the app lifecycle: install, update, deep links), `consent`, `replay`, `otlp` (logs and traces), `heartbeats`, `scheduler` (scheduler hooks), `config`, and `native-crashes` (a mobile SDK that captures crashes below its language runtime).
+- Capabilities: `common` (every SDK), `server` (backend scopes, several clients), `browser` (page-owned identity; `mobile` runs these too), `mobile` (the app lifecycle: install, update, deep links), `consent`, `replay`, `otlp` (logs and traces), `heartbeats`, `scheduler` (scheduler hooks), `config`, `native-crashes` (a mobile SDK that captures crashes below its language runtime), and `propagation` (outgoing requests through the SDK's own instrumented client, the pseudo-step `request`).
 - Each SDK commits a `tasalio-spec.json` at its root ([schema](schema/tasalio-spec.schema.json)): the spec version it implements, its capabilities, and every skipped case with a reason. A typed language skips a hostile case whose input its types cannot hold, with the reason `type system`.
 - Each SDK vendors this repository's `contracts/` and `fixtures/` with `bin/sync <sdk-dir>`, and its CI runs `bin/sync --check` so a stale copy fails.
 - The contracts are generated from the Tasalio server, never typed by hand.

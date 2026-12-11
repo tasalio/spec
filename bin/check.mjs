@@ -25,7 +25,7 @@ if (!contract('limits.json').reports.reasons.includes('consent')) problems.push(
 
 const redact = contract('redact-patterns.json');
 const checks = {
-  credential: (m, groups) => /[0-9._~+/=-]/.test(groups[1]),
+  credential: (m, groups) => /[0-9._~+/=-]/.test(groups[1]) || (/[A-Z]/.test(groups[1].slice(1)) && /[a-z]/.test(groups[1])),
   luhn: (m, groups, at, text) => {
     if (/\d\.$/.test(text.slice(0, at)) || /^\.\d/.test(text.slice(at + m.length))) return false;
     const digits = m.replace(/\D/g, '');

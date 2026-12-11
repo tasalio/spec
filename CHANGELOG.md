@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0
+
+### Behaviour
+
+- Events carry the `trace_id` and `span_id` of the request, page or screen they were made in, at the top level (api.md §5.1), so Explore and `get_trace` link an event to its spans, logs and errors (section 8). Fixture: `scenarios.json`, capability `propagation`.
+- Outgoing propagation (section 4.4): a `traceparent` the app set is kept; a `baggage` the app set keeps its members and gains `tasalio.*` once; no identity sends no `baggage`; a target matches its host and subdomains, never a host that only contains it; a backend joins repeated `baggage` and `cookie` headers. New capability `propagation`, whose scenarios pass headers to `hostFetch` as `args[1]`.
+- A client's `traceparent` names the span id its own records carry, never a fresh random id.
+- One trace per page or screen, renewed when the session rotates. The `$pageview` or screen event carries the view's `span_id` and is the trace's browser node. A note that OpenTelemetry forwards `baggage` on.
+- Server-rendered pages: a backend SHOULD print `<meta name="traceparent">` and `<meta name="baggage">`, and a client MUST continue that trace on its first page view (section 4.4).
+- OTLP: a `403` holds logs and spans for an hour, then tries again; it never stops other streams. A backend with a `tsl_pk_` key sends no OTLP (section 15.3).
+- Remote config: each fetched config replaces the last, so a lifted restriction restores the code's own value, never above it (section 22).
+
+### Redaction
+
+- `url_userinfo` covers an empty user (`redis://:pw@host`) and an `@` inside the password, and stops at `?` and `#`.
+- The `credential` check also passes a token with an uppercase letter after its first character beside a lowercase one, so letters-only `Basic` credentials are filtered and prose such as "Basic housekeeping" stays. `privacy.json` gains the cases.
+
 ## 1.5.1
 
 ### Behaviour

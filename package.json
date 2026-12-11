@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/spec",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "private": true,
   "description": "The behaviour spec, fixtures and mock ingest every Tasalio SDK follows",
   "license": "MIT",
